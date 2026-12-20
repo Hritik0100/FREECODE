@@ -1,0 +1,25 @@
+{
+  "name": "@freecode/server",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "freecode-server": "./src/cli.ts"
+  },
+  "scripts": {
+    "dev": "bun run --watch src/index.ts",
+    "serve": "bun run src/index.ts",
+    "cli": "bun run src/cli.ts",
+    "migrate": "bun run src/db/migrate.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "1.5.5-r.5",
+    "duckdb": "^1.4.4",
+    "pdf-parse": "^1.1.1",
+    "postgres": "^3.4.5"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "typescript": "^5.7.0"
+  }
+}

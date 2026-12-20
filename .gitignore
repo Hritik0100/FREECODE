@@ -1,0 +1,14 @@
+node_modules/
+.env
+dist/
+*.tsbuildinfo
+.DS_Store
+__pycache__/
+REPICATION/
+testdirv2/
+kiko/
+tuirag-1.0.0.tgz
+bn/.browser-use/
+
+# Perchance-API vendored generator output (downloaded into workspaces by generate_image)
+packages/server/python/perchance-api/gens/

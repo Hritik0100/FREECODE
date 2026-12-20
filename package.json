@@ -1,0 +1,82 @@
+{
+  "name": "freecode",
+  "version": "1.0.0",
+  "description": "FREECODE — a free OpenCode-style terminal coding agent with parallel sub-agents, browser automation, MCP, built-in skills, image generation and long-running jobs.",
+  "private": false,
+  "type": "module",
+  "bin": {
+    "freecode": "./bin/freecode.mjs"
+  },
+  "files": [
+    "bin/",
+    "packages/server/src/",
+    "packages/server/package.json",
+    "packages/server/python/perchance_gen.py",
+    "packages/server/python/tuisearch_browser_bridge.py",
+    "packages/server/python/perchance-api/app.py",
+    "packages/server/python/perchance-api/all_styles.json",
+    "packages/server/python/perchance-api/requirements.txt",
+    "packages/server/python/perchance-api/README.md",
+    "packages/tui/src/",
+    "packages/tui/package.json",
+    ".agents/skills/",
+    "README.md"
+  ],
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run --cwd packages/server dev",
+    "dev:tui": "node bin/freecode.mjs",
+    "dev:web": "bun run --cwd packages/tui dev:web",
+    "serve": "bun run --cwd packages/server serve",
+    "start": "node bin/freecode.mjs",
+    "update": "node bin/freecode.mjs update",
+    "init": "bun packages/server/src/cli.ts init",
+    "list": "bun packages/server/src/cli.ts list",
+    "status": "bun packages/server/src/cli.ts status",
+    "reindex": "bun packages/server/src/cli.ts reindex",
+    "search": "bun packages/server/src/cli.ts search",
+    "migrate": "bun packages/server/src/db/migrate.ts",
+    "typecheck": "bun run --cwd packages/server typecheck && bun run --cwd packages/tui typecheck",
+    "test": "bun test packages/server",
+    "prepack": "node bin/freecode.mjs --version"
+  },
+  "keywords": [
+    "freecode",
+    "tui",
+    "terminal",
+    "coding-agent",
+    "ai",
+    "agent",
+    "opencode",
+    "mcp",
+    "cli",
+    "free"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hritik0100/FREECODE.git"
+  },
+  "homepage": "https://github.com/Hritik0100/FREECODE#readme",
+  "bugs": {
+    "url": "https://github.com/Hritik0100/FREECODE/issues"
+  },
+  "license": "ISC",
+  "engines": {
+    "node": ">=18.17",
+    "bun": ">=1.3.14"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "1.5.5-r.5",
+    "@opentui/core": "0.9.9",
+    "@opentui/react": "0.9.9",
+    "pdf-parse": "^1.1.1",
+    "postgres": "^3.4.5",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "optionalDependencies": {
+    "bun": "1.4.5"
+  }
+}

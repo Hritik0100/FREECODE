@@ -1,0 +1,34 @@
+{
+  "name": "@freecode/tui",
+  "version": "1.0.0",
+  "description": "FREECODE — free OpenCode-style terminal coding agent",
+  "main": "index.js",
+  "scripts": {
+    "dev": "bun run src/terminal.tsx",
+    "dev:web": "vite",
+    "typecheck": "tsc --noEmit -p tsconfig.terminal.json",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@opentui/core": "0.9.9",
+    "@opentui/react": "0.9.9",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "19.2.0",
+    "@types/react-dom": "19.2.0",
+    "@vitejs/plugin-react": "4.2.1",
+    "autoprefixer": "^10.4.0",
+    "postcss": "^8.4.0",
+    "tailwindcss": "^3.3.0",
+    "typescript": "^5.0.0",
+    "vite": "5.4.21"
+  }
+}

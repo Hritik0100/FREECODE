@@ -1,0 +1,20 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: freecode-db
+    environment:
+      POSTGRES_USER: freecode
+      POSTGRES_PASSWORD: freecode
+      POSTGRES_DB: freecode
+    ports:
+      - "15432:5432"
+    volumes:
+      - freecode_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U freecode"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  freecode_pgdata:
