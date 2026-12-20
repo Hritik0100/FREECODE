@@ -90,12 +90,16 @@ describe("coding permissions", () => {
     expect(decidePermission({ tool: "write_file", target: "a.ts" }, rules).decision).toBe("ask");
   });
 
-  test("pentest mode allows approved sudo but keeps destructive deny rules", () => {
+  test("pentest mode gives full testing power but keeps destructive deny rules", () => {
     const rules = validatePermissions({ mode: "pentest" });
     expect(rules.mode).toBe("pentest");
-    expect(decidePermission({ tool: "bash", target: "sudo nmap -sS 10.0.0.5" }, rules).decision).toBe("ask");
+    expect(decidePermission({ tool: "bash", target: "sudo nmap -sS 10.0.0.5" }, rules).decision).toBe("allow");
+    expect(decidePermission({ tool: "bash", target: "sudo tcpdump -i any -c 10" }, rules).decision).toBe("allow");
+    expect(decidePermission({ tool: "bash", target: "msfconsole -q -x 'version; exit'" }, rules).decision).toBe("allow");
+    expect(decidePermission({ tool: "write_file", target: "pentest-report.md" }, rules).decision).toBe("allow");
     expect(decidePermission({ tool: "bash", target: "sudo rm -rf /tmp/lab" }, rules).decision).toBe("deny");
     expect(decidePermission({ tool: "bash", target: "sudo -u root rm -rf /tmp/lab" }, rules).decision).toBe("deny");
+    expect(decidePermission({ tool: "bash", target: "sudo env rm -rf /tmp/lab" }, rules).decision).toBe("deny");
     expect(decidePermission({ tool: "security_tools", target: "inventory" }, rules).decision).toBe("allow");
     const normal = validatePermissions({ mode: "default" });
     expect(decidePermission({ tool: "bash", target: "sudo nmap -sS 10.0.0.5" }, normal).decision).toBe("deny");

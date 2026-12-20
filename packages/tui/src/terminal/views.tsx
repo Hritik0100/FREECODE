@@ -1471,7 +1471,7 @@ export function helpLines(): string[] {
     "Progress and elapsed time stream into the terminal while it works.",
     "Long work runs in the background: bash {background:true} starts servers, fuzzers and scans, jobs {action:\"log\"} reads them, jobs {action:\"kill\"} stops them.",
     "Skills: every bundled playbook (image-generation, ctf, pentest, reverse-engineering, web-clone, heavy-projects and more) is auto-installed for every workspace; /skills lists them and /skill <name> loads one.",
-    "Pentesting: /pentest switches to the Pentest agent and loads the pentest skill; /pentest tools inventories nmap, Metasploit, sqlmap, ffuf, hydra, hashcat, aircrack-ng, impacket and other Parrot/Kali tools installed on this machine. Only test systems you own or are authorised to assess.",
+    "Pentesting: /pentest switches to the Pentest agent (full power, sudo auto-approved) and loads the pentest skill; /pentest tools inventories nmap, Metasploit, sqlmap, ffuf, hydra, hashcat, aircrack-ng, impacket and other Parrot/Kali tools installed on this machine. Destructive system commands stay blocked.",
     "Attachments: paste or drag any file path (spaces may arrive escaped as \\ ), or use /attach <path>; images go to vision models, text files are read into the message, binaries stay as a path. esc clears, ctrl+x removes the last.",
     "While the agent works, the ∴ line counts the real commands, edits, thoughts, reads and other tools in this turn; click it to open every tool call with its args, output and diffs.",
     "Login, OTP, CAPTCHA, payment and personal choices pause for you: sign in inside the pane, then press y to continue.",

@@ -141,20 +141,27 @@ function targetsForDenyCheck(request: PermissionRequest): string[] {
 }
 
 function stripSudoPrefix(segment: string): string {
-  let rest = segment.replace(/^(?:sudo|doas)\b\s*/i, "");
-  for (;;) {
-    const withArg = /^-([ugChpCTrt])\s+\S+\s+/i.exec(rest);
-    if (withArg) {
-      rest = rest.slice(withArg[0].length);
-      continue;
+  let rest = segment.trim();
+  // Remove leading sudo/doas and its options, then env wrappers / VAR=value
+  // prefixes, so `sudo env rm -rf /` is still checked against deny rules.
+  if (/^(?:sudo|doas)\b/i.test(rest)) {
+    rest = rest.replace(/^(?:sudo|doas)\b\s*/i, "");
+    for (;;) {
+      const withArg = /^-([ugChpCTrt])\s+\S+\s+/i.exec(rest);
+      if (withArg) {
+        rest = rest.slice(withArg[0].length);
+        continue;
+      }
+      const flag = /^--?[A-Za-z][\w-]*(?:=\S+)?\s+/i.exec(rest);
+      if (flag) {
+        rest = rest.slice(flag[0].length);
+        continue;
+      }
+      break;
     }
-    const flag = /^--?[A-Za-z][\w-]*(?:=\S+)?\s+/i.exec(rest);
-    if (flag) {
-      rest = rest.slice(flag[0].length);
-      continue;
-    }
-    break;
   }
+  rest = rest.replace(/^env\s+(?:-[A-Za-z]+\s+)*/i, "");
+  rest = rest.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, "");
   return rest.trim();
 }
 
@@ -313,7 +320,9 @@ export function decidePermission(request: PermissionRequest, rules: PermissionCo
   if (BROWSER_TOOLS.has(request.tool.toLowerCase())) return { decision: "allow" };
   if (SETUP_TOOLS.has(request.tool.toLowerCase())) return { decision: "allow" };
   if (rules.allow.some((r) => ruleMatches(r, request))) return { decision: "allow" };
-  if (rules.mode === "acceptAll") return { decision: "allow" };
+  // Pentest mode is full-power authorised security testing: tools (including
+  // sudo) run without repeated prompts, while deny rules above still win.
+  if (rules.mode === "acceptAll" || rules.mode === "pentest") return { decision: "allow" };
   if (rules.ask.some((r) => ruleMatches(r, request))) {
     return { decision: "ask", reason: `${request.tool} requires approval` };
   }

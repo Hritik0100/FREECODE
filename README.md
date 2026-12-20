@@ -184,8 +184,8 @@ image data, so pixels cost zero tokens. Transient gateway capacity errors (429
   shows MCP servers + skills together; `/skill <name>` loads one for the next
   message and `/skill install <name>` re-installs a bundled playbook.
 Every action goes through permission rules. Agents map to modes: **Build** (default approvals),
-**Plan** (read-only), **Auto** (accept all) and **Pentest** (authorised security testing: approved
-`sudo` allowed, destructive deny rules stay active).
+**Plan** (read-only), **Auto** (accept all) and **Pentest** (full-power security testing: `sudo` and
+all non-denied tools run without prompts; destructive system deny rules stay active).
 
 ```
 /agents             switch agent (Build / Plan / Auto / Pentest)
