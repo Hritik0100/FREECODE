@@ -123,6 +123,21 @@ const BROWSER_PROFILE =
 
 type BrowserOptions = { headed?: boolean; timeoutMs?: number };
 
+/** Minimum bridge timeout for one action, based on the slowest thing it may do. */
+function browserActionTimeoutFloor(args: string[]): number {
+  const action = args[0] ?? "";
+  if (action === "open" || action === "navigate") return 120_000;
+  if (action === "wait") {
+    const arg = args[1] ?? "";
+    if (arg === "--url" || arg === "--text" || arg === "--load") return 120_000;
+    const seconds = Number(arg);
+    if (Number.isFinite(seconds)) return Math.max(60_000, Math.min(seconds, 60) * 1_000 + 30_000);
+  }
+  if (action === "download") return 90_000;
+  if (action === "screenshot" || action === "pdf") return 120_000;
+  return 60_000;
+}
+
 /**
  * Every browser tool talks to the same long-lived Chrome profile through
  * browser-use's local CDP bridge. Logins survive turns and app restarts, and
@@ -131,7 +146,8 @@ type BrowserOptions = { headed?: boolean; timeoutMs?: number };
 async function browserCommand(args: string[], options: BrowserOptions = {}): Promise<Record<string, unknown>> {
   await mkdir(dirname(BROWSER_PROFILE), { recursive: true });
   const timeoutMs = options.timeoutMs ?? 45_000;
-  return bridgeCall("action", { args, profile: BROWSER_PROFILE }, Math.max(timeoutMs + 15_000, 60_000));
+  const bridgeTimeout = Math.max(timeoutMs + 15_000, browserActionTimeoutFloor(args), 60_000);
+  return bridgeCall("action", { args, profile: BROWSER_PROFILE }, bridgeTimeout);
 }
 
 /** Compact, useful text from agent-browser JSON for the model transcript. */
@@ -166,10 +182,25 @@ async function browserBatch(
   snapshot: boolean,
   timeoutMs = 45_000,
 ): Promise<Record<string, unknown>> {
+  let estimate = 60_000;
+  for (const step of steps) {
+    const cmd = step[0] ?? "";
+    if (cmd === "wait") {
+      const arg = step[1] ?? "";
+      if (arg === "--url" || arg === "--text" || arg === "--load") estimate += 45_000;
+      else {
+        const seconds = Number(arg);
+        estimate += Number.isFinite(seconds) ? Math.min(Math.max(seconds, 0), 60) * 1_000 + 5_000 : 20_000;
+      }
+    } else if (cmd === "open") estimate += 60_000;
+    else if (cmd === "download" || cmd === "screenshot" || cmd === "pdf") estimate += 45_000;
+    else estimate += 15_000;
+  }
+  const bridgeTimeout = Math.min(Math.max(90_000, timeoutMs + 30_000, estimate), 1_800_000);
   return bridgeCall(
     "batch",
     { steps, snapshot, profile: BROWSER_PROFILE },
-    Math.max(60_000, timeoutMs + steps.length * 15_000),
+    bridgeTimeout,
   );
 }
 
@@ -2226,8 +2257,13 @@ export const codingTools: CodingToolDef[] = [
             if (str(args.text).trim()) {
               return { output: shortBrowserData(await browserCommand(["wait", "--text", str(args.text).trim()], opts)) };
             }
-            const ms = opts.timeoutMs ?? 2_000;
-            return { output: shortBrowserData(await browserCommand(["wait", String(ms)], { ...opts, timeoutMs: ms + 5_000 })) };
+            const ms = Math.max(100, Math.min(opts.timeoutMs ?? 2_000, 60_000));
+            // The Python bridge expects seconds, not milliseconds.
+            return {
+              output: shortBrowserData(
+                await browserCommand(["wait", String(ms / 1_000)], { ...opts, timeoutMs: ms + 5_000 }),
+              ),
+            };
           }
           case "back":
           case "forward":

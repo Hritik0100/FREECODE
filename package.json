@@ -1,6 +1,6 @@
 {
   "name": "freecode",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "FREECODE — a free OpenCode-style terminal coding agent with parallel sub-agents, browser automation, MCP, built-in skills, image generation and long-running jobs.",
   "private": false,
   "type": "module",

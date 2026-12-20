@@ -1,4 +1,4 @@
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -29,6 +29,7 @@ let proc: ReturnType<typeof Bun.spawn> | null = null;
 let starting: Promise<void> | null = null;
 let nextId = 1;
 let buffer = "";
+let stderrTail = "";
 const pending = new Map<number, Pending>();
 const listeners = new Set<(event: BridgeEvent) => void>();
 
@@ -79,7 +80,7 @@ async function hasSystemBrowser(): Promise<boolean> {
   for (const path of candidates) {
     if (await exists(path)) return true;
   }
-  for (const command of ["google-chrome", "chromium", "chromium-browser", "chrome"]) {
+  for (const command of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "brave-browser", "microsoft-edge", "microsoft-edge-stable"]) {
     if (Bun.which(command)) return true;
   }
   return false;
@@ -94,8 +95,12 @@ async function ensureInstalled(): Promise<void> {
     // Install the pinned open-source package into a private venv.
   }
   if (!installed) {
+    // A broken/moved venv (e.g. from an old config migration) fails the import
+    // check; rebuild it cleanly instead of trying to install over the wreckage.
+    await rm(VENV_DIR, { recursive: true, force: true });
     await mkdir(VENV_DIR, { recursive: true });
     const candidates = [
+      process.env.FREECODE_PYTHON || "",
       process.env.TUISEARCH_PYTHON || "",
       join(homedir(), ".local", "bin", "python3.11"),
       "python3.11",
@@ -120,20 +125,52 @@ async function ensureInstalled(): Promise<void> {
     await runCommand(venvArgs, 120_000);
     await runCommand(
       [join(VENV_DIR, VENV_BIN, IS_WIN ? "pip.exe" : "pip"), "install", "--disable-pip-version-check", PIN],
-      300_000,
-    );
-  }
-  if (!(await hasSystemBrowser())) {
-    await runCommand(
-      [join(VENV_DIR, VENV_BIN, IS_WIN ? "browser-use.exe" : "browser-use"), "install"],
       600_000,
     );
   }
+  if (!(await hasSystemBrowser())) {
+    try {
+      await runCommand(
+        [join(VENV_DIR, VENV_BIN, IS_WIN ? "browser-use.exe" : "browser-use"), "install"],
+        900_000,
+      );
+    } catch {
+      // `browser-use install` shells out to `uvx playwright`; on machines
+      // without uv, install Playwright's Chromium directly into our venv.
+      const pip = join(VENV_DIR, VENV_BIN, IS_WIN ? "pip.exe" : "pip");
+      try {
+        await runCommand([PYTHON, "-m", "playwright", "install", "chromium"], 900_000);
+      } catch {
+        await runCommand([pip, "install", "--disable-pip-version-check", "playwright"], 300_000);
+        await runCommand([PYTHON, "-m", "playwright", "install", "chromium"], 900_000);
+      }
+    }
+  }
+}
+
+/** Reject in-flight calls and kill a wedged bridge so the next call restarts it. */
+function resetProcess(message: string): void {
+  const current = proc;
+  proc = null;
+  buffer = "";
+  if (current) {
+    try {
+      current.kill();
+    } catch {
+      // already gone
+    }
+  }
+  for (const item of pending.values()) {
+    clearTimeout(item.timer);
+    item.reject(new Error(message));
+  }
+  pending.clear();
 }
 
 function readLoop(): void {
-  if (!proc) return;
-  const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
+  const spawned = proc;
+  if (!spawned) return;
+  const reader = (spawned.stdout as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder();
   void (async () => {
     try {
@@ -165,27 +202,40 @@ function readLoop(): void {
         }
       }
     } catch (err) {
-      for (const item of pending.values()) {
-        clearTimeout(item.timer);
-        item.reject(err instanceof Error ? err : new Error(String(err)));
+      if (proc === spawned) {
+        for (const item of pending.values()) {
+          clearTimeout(item.timer);
+          item.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+        pending.clear();
       }
-      pending.clear();
     }
   })();
   void (async () => {
     try {
-      await new Response(proc?.stderr as ReadableStream<Uint8Array>).text();
+      const stream = spawned.stderr as ReadableStream<Uint8Array>;
+      const stderrReader = stream.getReader();
+      const stderrDecoder = new TextDecoder();
+      while (true) {
+        const { value, done } = await stderrReader.read();
+        if (done) break;
+        if (proc === spawned) {
+          stderrTail = (stderrTail + stderrDecoder.decode(value, { stream: true })).slice(-4000);
+        }
+      }
     } catch {
       // ignore stderr drain errors
     }
   })();
-  void proc.exited.then((code) => {
+  void spawned.exited.then((code) => {
+    if (proc !== spawned) return;
+    proc = null;
+    const detail = stderrTail.trim().split("\n").slice(-3).join(" | ");
     for (const item of pending.values()) {
       clearTimeout(item.timer);
-      item.reject(new Error(`browser bridge exited (${code})`));
+      item.reject(new Error(`browser bridge exited (${code})${detail ? `: ${detail}` : ""}`));
     }
     pending.clear();
-    proc = null;
   });
 }
 
@@ -194,6 +244,7 @@ async function ensureProcess(): Promise<void> {
   if (!starting) {
     starting = (async () => {
       await ensureInstalled();
+      stderrTail = "";
       proc = Bun.spawn(
         [PYTHON, "-u", SCRIPT],
         {
@@ -211,7 +262,20 @@ async function ensureProcess(): Promise<void> {
         },
       );
       readLoop();
-      await bridgeCall("ping", {}, 30_000);
+      try {
+        // First import of browser_use can be slow on fresh Linux/Windows installs.
+        await bridgeCall("ping", {}, 60_000);
+      } catch (err) {
+        if (proc) {
+          try {
+            proc.kill();
+          } catch {
+            // already gone
+          }
+          proc = null;
+        }
+        throw err;
+      }
     })().finally(() => {
       starting = null;
     });
@@ -231,6 +295,9 @@ export async function bridgeCall(
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`browser bridge timed out on ${method} after ${Math.round(timeoutMs / 1000)}s`));
+      // A timed-out bridge may still be blocked on a dead CDP socket. Restart it
+      // so the next call can reattach instead of queueing behind a wedged process.
+      if (proc) resetProcess("browser bridge restarted after a timeout");
     }, timeoutMs);
     pending.set(id, { resolve, reject, timer });
     const stdin = proc?.stdin as
@@ -275,8 +342,9 @@ export async function stopBridge(): Promise<void> {
   } catch {
     // stop is best-effort
   }
-  proc.kill();
+  const current = proc;
   proc = null;
+  current?.kill();
 }
 
 export const BROWSER_BACKEND = `browser-use ${PIN} (local)`;

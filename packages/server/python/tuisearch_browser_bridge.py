@@ -37,11 +37,19 @@ HANDOFF = {"event": None, "answer": True}
 TASKS = {}
 
 DEFAULT_PROFILE = os.path.join(
-    os.path.expanduser("~"), ".config", "tuisearch", "coding", "automation-browser-profile"
+    os.path.expanduser("~"), ".config", "freecode", "coding", "automation-browser-profile"
 )
 DEFAULT_STATE = os.path.join(
-    os.path.expanduser("~"), ".config", "tuisearch", "coding", "automation-browser-state.json"
+    os.path.expanduser("~"), ".config", "freecode", "coding", "automation-browser-state.json"
 )
+
+
+def env_any(*names, default=""):
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            return value
+    return default
 
 
 def emit(payload):
@@ -107,13 +115,13 @@ async def ensure_browser(profile=None):
     global BROWSER, HELPERS, PROFILE, ATTACHED, CDP_URL
     if BROWSER is not None:
         return HELPERS
-    profile = profile or os.environ.get("TUISEARCH_BROWSER_PROFILE", DEFAULT_PROFILE)
+    profile = profile or env_any("FREECODE_BROWSER_PROFILE", "TUISEARCH_BROWSER_PROFILE", default=DEFAULT_PROFILE)
     Path(profile).mkdir(parents=True, exist_ok=True)
     PROFILE = profile
-    # "Use my browser": the user points TUISEARCH_BROWSER_CDP at their own
+    # "Use my browser": the user points FREECODE_BROWSER_CDP at their own
     # running Chrome (--remote-debugging-port). Attach instead of launching, and
     # never fall back silently: they asked for that specific browser.
-    requested = (os.environ.get("TUISEARCH_BROWSER_CDP") or "").strip()
+    requested = env_any("FREECODE_BROWSER_CDP", "TUISEARCH_BROWSER_CDP").strip()
     cdp_url = requested or live_cdp_url(profile)
     try:
         if cdp_url:
@@ -136,8 +144,8 @@ async def ensure_browser(profile=None):
             )
         cdp_url = None
         # FREECODE shows this browser inside its own pane, so it stays headless by
-        # default; set TUISEARCH_BROWSER_HEADLESS=0 to also open a real window.
-        headless = os.environ.get("TUISEARCH_BROWSER_HEADLESS", "1") != "0"
+        # default; set FREECODE_BROWSER_HEADLESS=0 to also open a real window.
+        headless = env_any("FREECODE_BROWSER_HEADLESS", "TUISEARCH_BROWSER_HEADLESS", default="1") != "0"
         browser = Browser("chromium", user_data_dir=profile, headless=headless, keep_alive=True)
         env = await browser.start()
         helpers = set_helpers_from_env(env)
@@ -174,7 +182,7 @@ def cookie_key(cookie):
 
 def import_cookie_state(state_file=None):
     """Restore session cookies that a previous bridge could not write to disk."""
-    state_file = state_file or os.environ.get("TUISEARCH_BROWSER_STATE", DEFAULT_STATE)
+    state_file = state_file or env_any("FREECODE_BROWSER_STATE", "TUISEARCH_BROWSER_STATE", default=DEFAULT_STATE)
     try:
         payload = json.loads(Path(state_file).read_text(encoding="utf8"))
         saved = payload.get("cookies", []) if isinstance(payload, dict) else []
@@ -221,7 +229,7 @@ def save_cookie_state(state_file=None):
     """Keep both persistent and session cookies available after an app restart."""
     if HELPERS is None:
         return 0
-    state_file = Path(state_file or os.environ.get("TUISEARCH_BROWSER_STATE", DEFAULT_STATE))
+    state_file = Path(state_file or env_any("FREECODE_BROWSER_STATE", "TUISEARCH_BROWSER_STATE", default=DEFAULT_STATE))
     try:
         cookies = HELPERS.cdp("Network.getCookies", _response_timeout=10).get("cookies", [])
     except Exception:
@@ -536,7 +544,7 @@ def action_download(args):
     selector, path = resolve_selector(args[0]), args[1]
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    downloads = Path(os.path.expanduser("~")) / ".config" / "tuisearch" / "coding" / "automation-browser-downloads"
+    downloads = Path(os.path.expanduser("~")) / ".config" / "freecode" / "coding" / "automation-browser-downloads"
     downloads.mkdir(parents=True, exist_ok=True)
     HELPERS.cdp(
         "Browser.setDownloadBehavior",
@@ -800,6 +808,20 @@ def run_batch(steps, snapshot=True):
     return payload
 
 
+def run_action_and_save(args):
+    try:
+        return run_action(args)
+    finally:
+        save_cookie_state()
+
+
+def run_batch_and_save(steps, snapshot):
+    try:
+        return run_batch(steps, snapshot=snapshot)
+    finally:
+        save_cookie_state()
+
+
 async def handle(request):
     global BROWSER, HELPERS
     method = request.get("method")
@@ -809,13 +831,17 @@ async def handle(request):
         return ok({"started": True, "profile": PROFILE})
     if method == "action":
         await ensure_browser(params.get("profile"))
-        result = run_action([str(x) for x in params.get("args", [])])
-        save_cookie_state()
+        # Run browser actions off the event loop: a slow action or wait must
+        # never block ping/status/approval replies on the same bridge.
+        result = await asyncio.to_thread(run_action_and_save, [str(x) for x in params.get("args", [])])
         return ok(result)
     if method == "batch":
         await ensure_browser(params.get("profile"))
-        result = run_batch(params.get("steps") or [], snapshot=params.get("snapshot") is not False)
-        save_cookie_state()
+        result = await asyncio.to_thread(
+            run_batch_and_save,
+            params.get("steps") or [],
+            params.get("snapshot") is not False,
+        )
         return ok(result)
     if method == "resume":
         HANDOFF["answer"] = bool(params.get("approved", True))
@@ -831,13 +857,16 @@ async def handle(request):
                 cancelled = True
         return ok({"cancelled": cancelled})
     if method == "status":
-        profile = PROFILE or os.environ.get("TUISEARCH_BROWSER_PROFILE", DEFAULT_PROFILE)
+        profile = params.get("profile") or PROFILE or env_any(
+            "FREECODE_BROWSER_PROFILE", "TUISEARCH_BROWSER_PROFILE", default=DEFAULT_PROFILE
+        )
         cdp = CDP_URL or (live_cdp_url(profile) or "")
         if BROWSER is None:
             return ok({"open": False, "profile": profile, "cdp": cdp})
-        info = HELPERS.page_info()
-        return ok(
-            {
+
+        def read_status():
+            info = HELPERS.page_info()
+            return {
                 "open": True,
                 "profile": PROFILE,
                 "url": info.get("url", ""),
@@ -846,9 +875,10 @@ async def handle(request):
                 "attached": ATTACHED,
                 "backend": "browser-use 1.0.9 (local)",
             }
-        )
+
+        return ok(await asyncio.to_thread(read_status))
     if method == "stop":
-        save_cookie_state()
+        await asyncio.to_thread(save_cookie_state)
         # Never close a Chrome we merely attached to (the user's own browser).
         if BROWSER is not None and not ATTACHED:
             await BROWSER.stop()
@@ -882,7 +912,7 @@ async def main():
         try:
             request = json.loads(line)
             request_id = request.get("id")
-            if os.environ.get("TUISEARCH_BROWSER_DEBUG"):
+            if env_any("FREECODE_BROWSER_DEBUG", "TUISEARCH_BROWSER_DEBUG"):
                 emit({"type": "event", "event": "debug", "method": request.get("method"), "id": request_id})
             if request.get("method") == "task":
                 task = asyncio.create_task(run_task(request.get("params") or {}))

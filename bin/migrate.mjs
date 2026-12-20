@@ -1,6 +1,16 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 function readJson(file) {
   try {
@@ -14,13 +24,28 @@ function readJson(file) {
 function copyMissing(src, dest) {
   let info;
   try {
-    info = statSync(src);
+    info = lstatSync(src);
   } catch {
+    return;
+  }
+  // Preserve symlinks (venv interpreters, linked config files). copyFileSync
+  // would dereference them and leave a broken copy behind.
+  if (info.isSymbolicLink()) {
+    if (existsSync(dest)) return;
+    try {
+      mkdirSync(dirname(dest), { recursive: true });
+      symlinkSync(readlinkSync(src), dest);
+    } catch {
+      // ignore symlink failures on platforms without symlink permission
+    }
     return;
   }
   if (info.isDirectory()) {
     mkdirSync(dest, { recursive: true });
     for (const name of readdirSync(src)) {
+      // Machine-specific Python environments are rebuilt on demand; copying
+      // them is slow and breaks relocated/standalone interpreters.
+      if (name === "browser-use-venv" || name === "perchance-venv" || name === "__pycache__") continue;
       copyMissing(join(src, name), join(dest, name));
     }
     return;
