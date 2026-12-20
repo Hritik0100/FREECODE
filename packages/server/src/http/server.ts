@@ -12,6 +12,7 @@ import {
 } from "../ingestion/indexer";
 import { hybridSearch, toCitations } from "../rag/retrieval";
 import { chatModelCatalog, type ImageAttachment } from "../providers/groq";
+import { detectSecurityTools, formatSecurityToolsReport } from "../coding/securityTools";
 import {
   activeModel,
   addCustomProvider,
@@ -429,6 +430,15 @@ export function startServer(port = config.port) {
           refreshMcpTools();
         }
         return json(result);
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/coding/security-tools") {
+        const filter = url.searchParams.get("filter") ?? "";
+        const report = detectSecurityTools(filter);
+        return json({
+          ...report,
+          report: formatSecurityToolsReport(filter, { verbose: true }),
+        });
       }
 
       const codingStateMatch = url.pathname === "/api/coding/state";

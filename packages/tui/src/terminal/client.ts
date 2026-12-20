@@ -38,7 +38,7 @@ export type ApprovalRequest = Extract<CodingEvent, { type: "approval_request" }>
 
 export type Todo = { content: string; status: "pending" | "in_progress" | "completed" };
 
-export type PermissionMode = "default" | "acceptAll" | "plan";
+export type PermissionMode = "default" | "acceptAll" | "plan" | "pentest";
 
 export type PermissionConfig = {
   version: 1;

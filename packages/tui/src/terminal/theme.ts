@@ -423,14 +423,15 @@ export type Agent = {
   name: string;
   description: string;
   mode: PermissionMode;
-  tone: "blue" | "yellow" | "red";
+  tone: "blue" | "yellow" | "red" | "green";
 };
 
-/** Build = normal approvals, Plan = read-only, Auto = accept every tool call. */
+/** Build = normal approvals, Plan = read-only, Auto = accept every tool call, Pentest = authorised security testing. */
 export const AGENTS: Agent[] = [
   { name: "Build", description: "Autonomous coding with permission prompts", mode: "default", tone: "blue" },
   { name: "Plan", description: "Read-only analysis and planning", mode: "plan", tone: "yellow" },
   { name: "Auto", description: "Accept every tool call automatically", mode: "acceptAll", tone: "red" },
+  { name: "Pentest", description: "Authorised security testing · Parrot/OSINT tools", mode: "pentest", tone: "green" },
 ];
 
 export function agentForMode(mode: PermissionMode): Agent {
@@ -455,7 +456,8 @@ export type ReasoningEffort = (typeof EFFORTS)[number];
 export const DEFAULT_EFFORT: ReasoningEffort = "medium";
 
 export const COMMANDS: Command[] = [
-  { name: "/agents", description: "Switch agent (Build / Plan / Auto)", group: "Agents" },
+  { name: "/agents", description: "Switch agent (Build / Plan / Auto / Pentest)", group: "Agents" },
+  { name: "/pentest", description: "Pentest agent + skill; tool inventory with 'tools'", hint: "[tools|<target/scope>]", group: "Agents" },
   { name: "/attach", description: "Attach an image or file to the next message", hint: "<path>", group: "Files" },
   { name: "/agent-browser", description: "In-app browser pane: show, cut, resize", hint: "[url|cut|restore|width|zoom|hide|focus|reload|close]", group: "Browser" },
   { name: "/browser", description: "Open/control the agent browser (browser-use)", hint: "[open|status|close] [url]", group: "Browser" },
@@ -527,7 +529,8 @@ export const KEYS_HELP: string[] = [
 export const TIPS: string[] = [
   "Use /theme to preview and switch color themes",
   "Use /undo to revert the last message and file changes",
-  "Use shift+tab to switch between Build, Plan and Auto agents",
+  "Use shift+tab to switch between Build, Plan, Auto and Pentest agents",
+  "Use /pentest for authorised pentesting — /pentest tools lists installed Parrot/OSINT tools",
   "Type / to browse every command, or ctrl+p from anywhere",
   "Use /connect to add a provider key and pick a model in one dialog",
   "Connect Gemini, Claude, OpenAI or DeepSeek V4 to read screenshots — the picker marks vision providers",

@@ -20,6 +20,7 @@ import {
 } from "./browserRecipes";
 import { mcpManager } from "../mcp";
 import { generatePerchanceImages, inferStyle, resolveResolution } from "./perchance";
+import { formatSecurityToolsReport, securityToolInstallHint } from "./securityTools";
 import type { ToolSpec } from "../providers/groq";
 import { config as appConfig } from "../config";
 import {
@@ -1824,6 +1825,32 @@ export const codingTools: CodingToolDef[] = [
     },
   },
   {
+    name: "security_tools",
+    description:
+      "Inventory pentesting/security tools installed on this machine (Parrot OS, Kali, Linux, macOS, Windows): nmap, Metasploit, sqlmap, ffuf, hydra, hashcat, aircrack-ng, impacket, binwalk, wireshark and more. Use before security testing to see what is available and which apt package provides missing tools.",
+    parameters: {
+      type: "object",
+      properties: {
+        category: {
+          type: "string",
+          description: "Optional filter: category name, tool name, or package (e.g. Web, nmap, metasploit)",
+        },
+        only_installed: {
+          type: "boolean",
+          description: "Show only tools that are actually installed",
+        },
+      },
+      required: [],
+    },
+    async execute(args, ctx) {
+      const category = str(args.category).trim();
+      const auth = await authorize(ctx, { tool: "security_tools", target: category || "inventory" });
+      if (!auth.ok) return { output: `error: ${auth.reason}` };
+      const report = formatSecurityToolsReport(category, { onlyInstalled: bool(args.only_installed) });
+      return { output: `${report}\n\n# Install hint\n${securityToolInstallHint()}` };
+    },
+  },
+  {
     name: "web_search",
     description: "Search the web for current documentation, API references, or error messages. Returns titles and URLs.",
     parameters: {
@@ -2955,6 +2982,7 @@ export function toolTarget(name: string, argsStr: string, workspace: string): st
     const args = argsStr ? (JSON.parse(argsStr) as Record<string, unknown>) : {};
     if (name === "bash") return describeRequest({ tool: name, target: str(args.command), description: str(args.description) });
     if (name === "todo_write") return "update plan";
+    if (name === "security_tools") return str(args.category) || "pentest tool inventory";
     if (name === "glob") return str(args.pattern);
     if (name === "grep") return str(args.pattern);
     if (name === "browser") return [str(args.action), str(args.selector) || str(args.url)].filter(Boolean).join(" ");

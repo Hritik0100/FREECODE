@@ -178,16 +178,18 @@ image data, so pixels cost zero tokens. Transient gateway capacity errors (429
   stack — it does not crawl or mirror the site. `clone_site` is only for an
   explicit "save an offline archive" request.
 - **Playbooks**: every bundled skill (`.agents/skills/`: `image-generation`,
-  `ctf`, `reverse-engineering`, `web-clone`, `heavy-projects` and more) is
+  `ctf`, `pentest`, `reverse-engineering`, `web-clone`, `heavy-projects` and more) is
   auto-installed into `~/.config/freecode/coding/skills/` on first launch, so
   they work in every workspace with no setup. `/skills` lists them and `/mcps`
   shows MCP servers + skills together; `/skill <name>` loads one for the next
   message and `/skill install <name>` re-installs a bundled playbook.
 Every action goes through permission rules. Agents map to modes: **Build** (default approvals),
-**Plan** (read-only) and **Auto** (accept all).
+**Plan** (read-only), **Auto** (accept all) and **Pentest** (authorised security testing: approved
+`sudo` allowed, destructive deny rules stay active).
 
 ```
-/agents             switch agent (Build / Plan / Auto)
+/agents             switch agent (Build / Plan / Auto / Pentest)
+/pentest [tools]    Pentest agent + skill (authorised targets only); 'tools' inventories Parrot/OSINT binaries
 /agent-browser      in-app browser pane ([url|cut|restore|width|zoom|hide|focus|close])
 /attach <path>      attach an image or file to the next message
 /connect            connect a provider: search, API key, model picker
@@ -250,6 +252,15 @@ pick one with `/skills` or `/skill <name>`. The selected skill is shown above th
 attached to the next message only. All bundled playbooks are pre-installed in the global
 folder on startup; `/skill install <name>` re-installs one; `/mcps` lists skills next to
 MCP servers, and a skill the agent writes appears there immediately.
+
+### Pentesting (Parrot OS, Kali, Linux, macOS, Windows)
+
+Run `/pentest` to switch to the Pentest agent and load the `pentest` playbook. `/pentest tools`
+scans the machine and shows which Parrot/Kali security binaries are installed (nmap, Metasploit,
+sqlmap, ffuf, gobuster, nikto, nuclei, hydra, hashcat, john, aircrack-ng, impacket, bloodhound,
+binwalk, radare2, ghidra, wireshark, tcpdump and more), with the apt package for each missing tool.
+The agent also has a `security_tools` tool for the same inventory. Use it only on targets you own
+or are explicitly authorised to test; scans and fuzzers should run as background jobs with rate limits.
 
 ## Publishing a FREECODE update
 

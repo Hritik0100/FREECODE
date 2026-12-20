@@ -2021,7 +2021,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         "# deny",
         ...(data.permissions.deny.length ? data.permissions.deny.map((rule) => `  ${rule}`) : ["  (none)"]),
         "",
-        "Use /agents to switch to Build, Plan or Auto.",
+        "Use /agents to switch to Build, Plan, Auto or Pentest. Use /pentest tools to inventory security tooling.",
       ];
       openOverlay({ kind: "text", title: "Permissions", lines });
     } catch (error) {
@@ -2224,11 +2224,41 @@ export function App({ renderer }: { renderer: CliRenderer }) {
           if (argument) {
             const agent = AGENTS.find((item) => item.name.toLowerCase() === argument.toLowerCase() || item.mode === argument);
             if (agent) await applyMode(agent.mode);
-            else addNotice(`unknown agent: ${argument} (Build, Plan, Auto)`);
+            else addNotice(`unknown agent: ${argument} (Build, Plan, Auto, Pentest)`);
           } else {
             openAgents();
           }
           return;
+        case "/pentest": {
+          const arg = argument.trim();
+          if (arg.toLowerCase() === "tools") {
+            setLoading("Scanning pentest tools");
+            try {
+              const data = await apiGet<{ report?: string }>("/api/coding/security-tools");
+              openOverlay({
+                kind: "text",
+                title: "Pentest toolchain",
+                lines: (data.report ?? "no security tool inventory available").split("\n"),
+                footer: "↑↓ scroll · /pentest to enter Pentest agent · esc close",
+              });
+            } catch (error) {
+              addNotice(`pentest tools scan failed: ${(error as Error).message}`);
+            } finally {
+              setLoading(null);
+            }
+            return;
+          }
+          await applyMode("pentest");
+          const installed = await loadSkills(workspaceRef.current).catch(() => []);
+          const pentestSkill = installed.find((item) => item.name === "pentest");
+          if (pentestSkill) {
+            const body = await readSkill(pentestSkill).catch(() => "");
+            if (body) setPendingSkill({ skill: pentestSkill, body });
+          }
+          addNotice("Pentest agent active · pentest skill loaded — describe the authorised target and scope");
+          if (arg) setInput(arg);
+          return;
+        }
         case "/models":
         case "/model": {
           const sub = argument.trim().toLowerCase();
@@ -2783,6 +2813,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       pendingSkill,
       resumeSession,
       selectModel,
+      setInput,
       setSession,
       setWorkspaceSafe,
       showBrowser,

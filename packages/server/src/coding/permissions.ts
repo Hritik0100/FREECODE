@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { config as appConfig } from "../config";
 
-export type PermissionMode = "default" | "acceptAll" | "plan";
+export type PermissionMode = "default" | "acceptAll" | "plan" | "pentest";
 
 export type PermissionConfig = {
   version: 1;
@@ -128,7 +128,34 @@ export function commandSegments(command: string): string[] {
 function targetsForDenyCheck(request: PermissionRequest): string[] {
   if (!SHELL_TOOLS.has(request.tool.toLowerCase())) return [request.target];
   const segments = commandSegments(request.target);
-  return segments.length ? [request.target, ...segments] : [request.target];
+  if (!segments.length) return [request.target];
+  const expanded: string[] = [];
+  for (const segment of segments) {
+    expanded.push(segment);
+    // In pentest mode sudo itself is allowed with approval, but the wrapped
+    // command must still be checked against destructive deny rules.
+    const stripped = stripSudoPrefix(segment);
+    if (stripped && stripped !== segment) expanded.push(stripped);
+  }
+  return [request.target, ...expanded];
+}
+
+function stripSudoPrefix(segment: string): string {
+  let rest = segment.replace(/^(?:sudo|doas)\b\s*/i, "");
+  for (;;) {
+    const withArg = /^-([ugChpCTrt])\s+\S+\s+/i.exec(rest);
+    if (withArg) {
+      rest = rest.slice(withArg[0].length);
+      continue;
+    }
+    const flag = /^--?[A-Za-z][\w-]*(?:=\S+)?\s+/i.exec(rest);
+    if (flag) {
+      rest = rest.slice(flag[0].length);
+      continue;
+    }
+    break;
+  }
+  return rest.trim();
 }
 
 /** The agent's own automation browser (separate from the MCP research browser). */
@@ -153,7 +180,7 @@ const READ_ONLY_TOOLS = new Set([
   "read_file", "read_files", "glob", "grep", "code_search", "find_files", "list_directory", "read_subtree",
   "web_search", "web_fetch", "read_url", "read_docs", "todo_write", "write_todos",
   "propose_str_replace", "propose_write_file", "think_deeply", "ask_user", "suggest_followups",
-  "end_turn", "task_completed",
+  "end_turn", "task_completed", "security_tools",
   // The automation browser is deliberately NOT read-only: click/fill/eval act on
   // real sites, so plan mode denies it and the research MCP browser is used instead.
 ]);
@@ -217,7 +244,9 @@ export function validatePermissions(value: unknown): PermissionConfig {
   const number = (v: unknown, fallback: number, min: number, max: number) =>
     typeof v === "number" && Number.isFinite(v) ? Math.min(Math.max(v, min), max) : fallback;
   const mode: PermissionMode =
-    input.mode === "acceptAll" || input.mode === "plan" || input.mode === "default" ? input.mode : "default";
+    input.mode === "acceptAll" || input.mode === "plan" || input.mode === "default" || input.mode === "pentest"
+      ? input.mode
+      : "default";
   return {
     version: 1,
     mode,
@@ -259,7 +288,12 @@ export function decidePermission(request: PermissionRequest, rules: PermissionCo
   // Shell deny rules must cover every sub-command: `Bash(sudo:*)` has to block
   // `echo hi && sudo rm -rf /`, not just commands that literally start with sudo.
   const denyTargets = targetsForDenyCheck(request);
-  if (rules.deny.some((r) => denyTargets.some((target) => ruleMatches(r, { ...request, target })))) {
+  // Pentest mode lets approved tools use sudo (nmap SYN scans, tcpdump,
+  // aircrack-ng, …) while every other destructive deny rule still applies.
+  const denyRules = rules.mode === "pentest"
+    ? rules.deny.filter((rule) => !/^bash\s*\(\s*sudo:\*\s*\)$/i.test(rule.trim()))
+    : rules.deny;
+  if (denyRules.some((r) => denyTargets.some((target) => ruleMatches(r, { ...request, target })))) {
     return { decision: "deny", reason: `blocked by a deny rule for ${request.tool}` };
   }
   if (request.tool.toLowerCase() === "mcp" && request.target.startsWith("chrome-devtools__")) {

@@ -89,6 +89,17 @@ describe("coding permissions", () => {
     expect(decidePermission({ tool: "bash", target: "bun install" }, rules).decision).toBe("ask");
     expect(decidePermission({ tool: "write_file", target: "a.ts" }, rules).decision).toBe("ask");
   });
+
+  test("pentest mode allows approved sudo but keeps destructive deny rules", () => {
+    const rules = validatePermissions({ mode: "pentest" });
+    expect(rules.mode).toBe("pentest");
+    expect(decidePermission({ tool: "bash", target: "sudo nmap -sS 10.0.0.5" }, rules).decision).toBe("ask");
+    expect(decidePermission({ tool: "bash", target: "sudo rm -rf /tmp/lab" }, rules).decision).toBe("deny");
+    expect(decidePermission({ tool: "bash", target: "sudo -u root rm -rf /tmp/lab" }, rules).decision).toBe("deny");
+    expect(decidePermission({ tool: "security_tools", target: "inventory" }, rules).decision).toBe("allow");
+    const normal = validatePermissions({ mode: "default" });
+    expect(decidePermission({ tool: "bash", target: "sudo nmap -sS 10.0.0.5" }, normal).decision).toBe("deny");
+  });
 });
 
 describe("coding filesystem helpers", () => {
@@ -136,6 +147,16 @@ describe("coding tools", () => {
     expect(new Set(names).size).toBe(names.length);
     expect(names).toContain("bash");
     expect(names).toContain("multi_edit");
+    expect(names).toContain("security_tools");
+  });
+
+  test("security_tools inventories Parrot/OSINT tooling", async () => {
+    const res = await run("security_tools", { category: "Web" });
+    expect(res.output).toContain("environment:");
+    expect(res.output).toContain("sqlmap");
+    expect(res.output).toContain("ffuf");
+    expect(res.output).toContain("# Install hint");
+    expect(toolTarget("security_tools", JSON.stringify({ category: "Web" }), workspace)).toBe("Web");
   });
 
   test("glob and grep find code in the workspace", async () => {
