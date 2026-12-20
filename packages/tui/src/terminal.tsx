@@ -79,7 +79,7 @@ import {
   type UiMessage,
 } from "./terminal/views";
 import { useElapsed, useSpinner } from "./terminal/activity";
-import { copyText } from "./terminal/clipboard";
+import { copyText, readText } from "./terminal/clipboard";
 import { BrowserPane, type BrowserMode } from "./terminal/browserPane";
 import type { BrowserSession } from "./terminal/browser";
 import { ensureBundledSkills, installBundledSkill, loadSkills, readSkill, type Skill } from "./terminal/skills";
@@ -3224,6 +3224,42 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       return;
     }
 
+    // Windows Terminal sends plain Ctrl+V to the app (its paste shortcut is
+    // Ctrl+Shift+V), so read the OS clipboard ourselves for prompt/form/composer.
+    if (
+      process.platform !== "darwin" &&
+      key.ctrl &&
+      !key.shift &&
+      !key.option &&
+      !key.meta &&
+      key.name === "v"
+    ) {
+      if (overlay && overlay.kind !== "prompt" && overlay.kind !== "form" && overlay.kind !== "select" && overlay.kind !== "theme") {
+        return;
+      }
+      key.preventDefault();
+      void readText().then((clip) => {
+        if (clip === null) return;
+        if (overlay?.kind === "prompt" || overlay?.kind === "select" || overlay?.kind === "theme") {
+          const clean = clip.replace(/[\r\n]+/g, "").trim();
+          if (clean) setModalQuery((query) => `${query}${clean}`);
+          return;
+        }
+        if (overlay?.kind === "form") {
+          const field = overlay.fields[Math.max(0, Math.min(formIndex, overlay.fields.length - 1))];
+          if (!field || field.kind === "toggle" || field.kind === "select") return;
+          const clean = clip.replace(/[\r\n]+/g, "").trim();
+          if (clean) setFormValues((values) => ({ ...values, [field.key]: `${values[field.key] ?? ""}${clean}` }));
+          return;
+        }
+        if (!approval && !paletteVisible && textareaRef.current && !browserFocused) {
+          const clean = clip.replace(/\r\n/g, "\n");
+          if (clean) textareaRef.current.insertText(clean);
+        }
+      });
+      return;
+    }
+
     if (overlay) {
       const isList = overlay.kind === "select" || overlay.kind === "theme";
       const freeOnly = overlay.kind === "select" && overlay.title === "Switch model" && modelFreeOnly;
@@ -3590,7 +3626,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
     if (overlay?.kind === "prompt") {
       event.preventDefault();
       event.stopPropagation();
-      setModalQuery((query) => `${query}${text.trim()}`);
+      setModalQuery((query) => `${query}${text.replace(/[\r\n]+/g, "").trim()}`);
       return;
     }
     // Form fields are plain text renderables: they never take focus, so paste
