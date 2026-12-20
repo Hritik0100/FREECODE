@@ -1408,8 +1408,19 @@ export function App({ renderer }: { renderer: CliRenderer }) {
   );
 
   // The form is re-opened after picking a model, so its values live in a ref
-  // that survives the trip through the picker overlay.
+  // that survives the trip through the picker overlay. Every keystroke/paste
+  // must update the ref too, otherwise returning from the picker resets the
+  // other fields to their initial values.
   const formValuesRef = useRef<Record<string, string>>({});
+
+  const updateFormValues = useCallback(
+    (next: Record<string, string> | ((values: Record<string, string>) => Record<string, string>)) => {
+      const value = typeof next === "function" ? next(formValuesRef.current) : next;
+      formValuesRef.current = value;
+      setFormValues(value);
+    },
+    [],
+  );
 
   const showCustomProviderForm = useCallback(
     (values: Record<string, string>, index = 0) => {
@@ -1453,6 +1464,17 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       );
     },
     [openOverlay],
+  );
+
+  const applyCustomModelPick = useCallback(
+    (value: string) => {
+      // Re-open the custom provider form on the Model field with every value
+      // the user already typed still intact.
+      const fields = customProviderOverlay().fields;
+      const index = Math.max(0, fields.findIndex((field) => field.key === "model"));
+      showCustomProviderForm({ ...formValuesRef.current, model: value }, index);
+    },
+    [customProviderOverlay, showCustomProviderForm],
   );
 
   const backToCustomProviderForm = useCallback(() => {
@@ -2997,7 +3019,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         return;
       }
       if (overlay.kind === "select" && overlay.title === CUSTOM_MODEL_PICKER) {
-        showCustomProviderForm({ ...formValuesRef.current, model: value });
+        applyCustomModelPick(value);
         return;
       }
       if (overlay.kind === "select" && overlay.title.startsWith("Models · ")) {
@@ -3043,6 +3065,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
     [
       activateSkill,
       addNotice,
+      applyCustomModelPick,
       applyEffort,
       applyMode,
       connectProvider,
@@ -3266,7 +3289,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
           const field = overlay.fields[Math.max(0, Math.min(formIndex, overlay.fields.length - 1))];
           if (!field || field.kind === "toggle" || field.kind === "select") return;
           const clean = clip.replace(/[\r\n]+/g, "").trim();
-          if (clean) setFormValues((values) => ({ ...values, [field.key]: `${values[field.key] ?? ""}${clean}` }));
+          if (clean) updateFormValues((values) => ({ ...values, [field.key]: `${values[field.key] ?? ""}${clean}` }));
           return;
         }
         if (!approval && !paletteVisible && textareaRef.current && !browserFocused) {
@@ -3392,7 +3415,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         const index = Math.max(0, Math.min(formIndex, fields.length - 1));
         const field = fields[index];
         if (!field) return;
-        const update = (value: string) => setFormValues((values) => ({ ...values, [field.key]: value }));
+        const update = (value: string) => updateFormValues((values) => ({ ...values, [field.key]: value }));
         const move = (step: number) => setFormIndex((current) => (current + step + fields.length) % fields.length);
         if (key.ctrl && key.name === "s") {
           key.preventDefault();
@@ -3655,7 +3678,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       if (!field || field.kind === "toggle" || field.kind === "select") return;
       const inserted = text.replace(/[\r\n]+/g, "").trim();
       if (!inserted) return;
-      setFormValues((values) => ({ ...values, [field.key]: `${values[field.key] ?? ""}${inserted}` }));
+      updateFormValues((values) => ({ ...values, [field.key]: `${values[field.key] ?? ""}${inserted}` }));
       return;
     }
     const bytes = Buffer.from(event.bytes);
@@ -3937,7 +3960,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
             if (overlay.kind !== "form") return;
             const field = overlay.fields[Math.max(0, Math.min(formIndex, overlay.fields.length - 1))];
             if (!field) return;
-            setFormValues((values) => ({ ...values, [field.key]: (values[field.key] ?? "") + text }));
+            updateFormValues((values) => ({ ...values, [field.key]: (values[field.key] ?? "") + text }));
           }}
         />
       ) : null}

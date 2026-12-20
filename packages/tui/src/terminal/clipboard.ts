@@ -50,7 +50,9 @@ export async function readText(): Promise<string | null> {
     const output = await capture(["wl-paste", "--no-newline"]);
     if (output !== null) return output;
   }
-  return capture(["xclip", "-selection", "clipboard", "-o"]);
+  const xclip = await capture(["xclip", "-selection", "clipboard", "-o"]);
+  if (xclip !== null) return xclip;
+  return capture(["xsel", "--clipboard", "--output"]);
 }
 
 /**
@@ -73,6 +75,7 @@ export async function copyText(renderer: CliRenderer, text: string): Promise<boo
     copied = (await run(["wl-copy"], text)) || copied;
   } else {
     copied = (await run(["xclip", "-selection", "clipboard"], text)) || copied;
+    if (!copied) copied = (await run(["xsel", "--clipboard", "--input"], text)) || copied;
   }
 
   return copied;
