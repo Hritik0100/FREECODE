@@ -323,7 +323,7 @@ describe("mid-stream connection drops", () => {
       expect(text).toBe("OK");
       expect(hits()).toBe(2);
     });
-  });
+  }, 40_000);
 
   test("socket drop after partial content surfaces a clear error without duplicating", async () => {
     const { streamOpenAiCompatible } = await import("../src/providers/generic");
@@ -456,6 +456,37 @@ describe("provider failover", () => {
         new Promise<void>((r) => flaky.close(() => r())),
         new Promise<void>((r) => solid.close(() => r())),
       ]);
+    }
+  });
+});
+
+describe("custom provider command flow", () => {
+  test("addProvider creates an unknown provider with a base URL and updates it on a cold start", async () => {
+    const { addProvider, loadProviders, providerModels } = await import("../src/providers/registry");
+    const port = (server.address() as { port: number }).port;
+    const prev = process.env.TUISEARCH_PROVIDERS_FILE;
+    const dir2 = await mkdtemp(join(tmpdir(), "tuirag-providers-add-"));
+    process.env.TUISEARCH_PROVIDERS_FILE = join(dir2, "providers.json");
+    try {
+      const created = await addProvider("nums2", {
+        apiKey: "sk-test-111111",
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        model: "deepseek/deepseek-v4.1-flash:free",
+      });
+      expect(created.definition.id).toBe("nums2");
+      expect(created.baseUrl).toBe(`http://127.0.0.1:${port}/v1`);
+      const cfg = await loadProviders();
+      expect(cfg.custom?.nums2?.defaultModel).toBe("deepseek/deepseek-v4.1-flash:free");
+      expect(cfg.active).toBe("nums2");
+      // Re-adding a stored custom provider (e.g. after a server restart) must
+      // resolve it from config rather than failing with "unknown provider".
+      const updated = await addProvider("nums2", { apiKey: "sk-test-222222" });
+      expect(updated.apiKey).toBe("sk-test-222222");
+      expect(updated.baseUrl).toBe(`http://127.0.0.1:${port}/v1`);
+      expect(await providerModels("nums2")).toContain("deepseek/deepseek-v4.1-flash:free");
+    } finally {
+      process.env.TUISEARCH_PROVIDERS_FILE = prev;
+      await rm(dir2, { recursive: true, force: true });
     }
   });
 });

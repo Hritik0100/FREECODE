@@ -249,8 +249,25 @@ export async function addProvider(
   id: string,
   options: { apiKey?: string; baseUrl?: string; model?: string; activate?: boolean },
 ): Promise<ResolvedProvider> {
+  // Load first: custom providers are only registered once config is read, and
+  // /provider add <custom-id> <key> must work on a fresh server process too.
+  const cfg = await loadProviders();
   const definition = providerById(id);
-  if (!definition) throw new Error(`unknown provider: ${id}`);
+  if (!definition) {
+    const customBase = options.baseUrl?.trim() ?? "";
+    if (customBase) {
+      // Convenience path used by `/provider add nums <key> --base=<url>`:
+      // an unknown id with a base URL creates a custom OpenAI-compatible provider.
+      return addCustomProvider({
+        id,
+        baseUrl: customBase,
+        apiKey: options.apiKey,
+        model: options.model,
+        activate: options.activate,
+      });
+    }
+    throw new Error(`unknown provider: ${id} — add --base=<url> to create a custom provider`);
+  }
   const apiKey = options.apiKey?.trim() ?? "";
   const baseUrl = options.baseUrl?.trim() ?? definition.baseUrl;
   if (definition.keyRequired && !apiKey && definition.id !== "groq") {
@@ -258,7 +275,6 @@ export async function addProvider(
   }
   if (!baseUrl) throw new Error(`${definition.name} needs a base URL`);
   if (!/^https?:\/\//i.test(baseUrl)) throw new Error("base URL must start with http:// or https://");
-  const cfg = await loadProviders();
   cfg.entries[definition.id] = {
     ...(apiKey ? { apiKey } : {}),
     ...(options.baseUrl?.trim() ? { baseUrl } : {}),
@@ -319,8 +335,8 @@ export async function addCustomProvider(input: {
 }
 
 export async function setActiveProvider(id: string): Promise<void> {
-  if (!providerById(id)) throw new Error(`unknown provider: ${id}`);
   const cfg = await loadProviders();
+  if (!providerById(id)) throw new Error(`unknown provider: ${id}`);
   cfg.active = id.toLowerCase().trim();
   await saveProviders(cfg);
 }
@@ -389,9 +405,9 @@ export async function selectModel(requested: string): Promise<ActiveModelInfo> {
 }
 
 export async function removeProvider(id: string): Promise<void> {
+  const cfg = await loadProviders();
   const definition = providerById(id);
   if (!definition) throw new Error(`unknown provider: ${id}`);
-  const cfg = await loadProviders();
   delete cfg.entries[definition.id];
   if (cfg.custom?.[definition.id]) {
     delete cfg.custom[definition.id];
@@ -456,7 +472,7 @@ async function modelEntries(resolved: ResolvedProvider): Promise<ModelCapability
   try {
     const res = await fetch(`${baseUrl}/models`, {
       headers,
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) return [];
     const data = (await res.json()) as { data?: Record<string, unknown>[]; models?: Record<string, unknown>[] };

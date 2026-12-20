@@ -41,6 +41,7 @@ import {
 type ProviderInfo = {
   id: string;
   name: string;
+  custom?: boolean;
   free: boolean;
   local: boolean;
   vision?: boolean;
@@ -1517,7 +1518,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
               name: shortModel(model),
               description: "",
               suffix: modelInputTags(modelCaps[`${result.id}:${model}`], model).join(" "),
-              value: model,
+              value: `${result.id}:${model}`,
               removable: true,
             })),
           });
@@ -1595,11 +1596,12 @@ export function App({ renderer }: { renderer: CliRenderer }) {
     const knownProviders = new Set(Object.keys(providerNames));
     knownProviders.add("free");
     const providerInfo = new Map(providersRef.current.map((provider) => [provider.id, provider]));
-    // A model counts as free when its provider is free/local or the model id is
-    // qualifier-tagged (`:free`, `/free`) — the custom free routers use that.
+    // A model counts as free when its provider is free/local, is a custom
+    // endpoint the user configured themselves, or the model id is qualifier-tagged
+    // (`:free`, `/free`) — the custom free routers use that.
     const isFreeModel = (id: string, provider: string) => {
       const info = providerInfo.get(provider);
-      if (info?.free || info?.local) return true;
+      if (info?.free || info?.local || info?.custom) return true;
       return /(^|[:/])free$/i.test(shortModel(id));
     };
     // The same model can arrive prefixed (`freellmapi:x`), free-prefixed
@@ -1619,13 +1621,28 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       const existing = byLabel.get(label);
       if (!existing) {
         byLabel.set(label, { name, description: "", suffix, value: id, free });
+      } else if (id.includes(":") && !existing.value.includes(":")) {
+        // Prefer the explicit `<provider>:<model>` ref over an unprefixed alias
+        // so selecting a row always targets the provider shown in the list.
+        existing.value = id;
       } else if (id === modelRef.current) {
         // Keep the exact id the user is on so the ● marker lands correctly.
         existing.value = id;
       }
     }
     const options = [...byLabel.values()].map((option) => ({ ...option, removable: true }));
-    const index = Math.max(0, options.findIndex((option) => option.value === modelRef.current));
+    if (!options.length) {
+      addNotice("no models found — connect a provider with /connect, then run /models again");
+      return;
+    }
+    const currentModel = modelRef.current;
+    const currentBare = splitModelId(currentModel, knownProviders).model;
+    const index = Math.max(
+      0,
+      options.findIndex((option) =>
+        option.value === currentModel || splitModelId(option.value, knownProviders).model === currentBare,
+      ),
+    );
     openOverlay(
       {
         kind: "select",
@@ -1860,7 +1877,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
               name: shortModel(model),
               description: "",
               suffix: modelInputTags(modelCaps[`${id}:${model}`], model).join(" "),
-              value: model,
+              value: `${id}:${model}`,
               removable: true,
             })),
           });
@@ -2962,7 +2979,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
           addNotice(`paste the ${provider.name} key (add --base=<url> if needed), then press Enter`);
           return;
         }
-        if (provider?.keyRequired && !provider.configured) {
+        if (provider && (provider.keyRequired || provider.custom) && !provider.configured) {
           openOverlay({
             kind: "prompt",
             title: `Connect ${provider.name}`,

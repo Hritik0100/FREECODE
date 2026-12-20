@@ -24,6 +24,7 @@ import {
   loadProviders,
   maskKey,
   previewModels,
+  PROVIDERS,
   providerModels,
   providerPath,
   selectModel,
@@ -199,6 +200,7 @@ export function startServer(port = config.port) {
             return {
               id: definition.id,
               name: definition.name,
+              custom: !PROVIDERS.some((provider) => provider.id === definition.id),
               free: definition.free,
               local: !!definition.local,
               vision: !!definition.vision,

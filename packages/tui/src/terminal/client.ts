@@ -120,7 +120,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${apiBase()}${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    signal: init?.signal ?? AbortSignal.timeout(20_000),
+    signal: init?.signal ?? AbortSignal.timeout(30_000),
   });
   const text = await response.text();
   let data: unknown = null;
