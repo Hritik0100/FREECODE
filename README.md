@@ -162,9 +162,11 @@ minimalist, logo, background) are inferred from the prompt or given explicitly a
 mapped to each backend's own style system; shapes are landscape/portrait/square. One
 call can batch up to 6 prompts (e.g. lemo-opuscar ✦ styles that need an image
 generator: batch the frames in a single call), and only saved paths come back — never
-image data, so pixels cost zero tokens. Transient gateway capacity errors (429
-"provider capacity is exhausted") retry with exponential backoff for up to 5 minutes
-(`FREECODE_PROVIDER_RETRY_WAIT_MS`); daily-quota refusals still fail fast.
+image data, so pixels cost zero tokens. Transient gateway errors (429 capacity,
+Bad Gateway 502/503/504/524, network drops) retry automatically with exponential
+backoff for up to 30 minutes and across the provider failover chain
+(`FREECODE_PROVIDER_RETRY_WAIT_MS`, `FREECODE_PROVIDER_MAX_RETRIES`); daily-quota
+refusals still fail fast. Esc cancels immediately.
 
 ## Power tools
 

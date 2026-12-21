@@ -58,9 +58,12 @@ export const config = {
   codingToolOutputChars: Number(str("TUISEARCH_CODING_TOOL_OUTPUT_CHARS", "6000")),
   perchanceTimeoutMs: Number(str("TUISEARCH_PERCHANCE_TIMEOUT_MS", "150000")),
   // Total wait budget for transient provider capacity/overload retries (429/5xx)
-  // in the generic OpenAI-compatible path. 300s ≈ Kilo-grade patience; daily
-  // quota refusals always fail fast regardless of this budget.
-  providerRetryWaitMs: Number(str("TUISEARCH_PROVIDER_RETRY_WAIT_MS", "300000")),
+  // in the generic OpenAI-compatible path. Default 30 minutes: gateway 502/503/504/524
+  // outages should retry automatically instead of ending the turn. Daily quota
+  // refusals always fail fast regardless of this budget. Override with
+  // FREECODE_PROVIDER_RETRY_WAIT_MS (or legacy TUISEARCH_PROVIDER_RETRY_WAIT_MS).
+  providerRetryWaitMs: Number(str("TUISEARCH_PROVIDER_RETRY_WAIT_MS", "1800000")),
+  providerMaxRetries: Number(str("TUISEARCH_PROVIDER_MAX_RETRIES", "120")),
   codingBashTimeoutMs: Number(str("TUISEARCH_CODING_BASH_TIMEOUT_MS", "120000")),
   codingApprovalTimeoutMs: Number(str("TUISEARCH_CODING_APPROVAL_TIMEOUT_MS", "120000")),
   codingPermissionsFile: str("TUISEARCH_CODING_PERMISSIONS_FILE", ""),

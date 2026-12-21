@@ -14,6 +14,7 @@ export type CodingEvent =
   | { type: "todo"; todos: Todo[] }
   | { type: "compact" }
   | { type: "auto_continue"; remaining: number; round: number }
+  | { type: "retry"; attempt: number; delayMs: number; message: string }
   | { type: "verify_nudge" }
   | { type: "doom_loop"; tool: string; count: number; stopped: boolean }
   | { type: "model"; model: string }

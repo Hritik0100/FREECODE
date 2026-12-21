@@ -13,7 +13,7 @@ import {
   type ModelInput,
   type ProvidersConfig,
 } from "./registry";
-import { streamAnthropic, streamOpenAiCompatible } from "./generic";
+import { isRetryableProviderError, retryAfterMs, sleepAbortable, streamAnthropic, streamOpenAiCompatible } from "./generic";
 import type {
   ChatMessage,
   ChatOptions,
@@ -541,71 +541,95 @@ export async function* chatStream(options: ChatOptions): AsyncGenerator<StreamEv
     const hasBackup = cfgForBackup
       ? allProviders().some((d) => d.id !== choice.backend.id && resolveProvider(d.id, cfgForBackup)?.configured)
       : false;
-    const primaryOpts = hasBackup ? { waitBudgetMs: 60_000, maxRetries: 6, attemptTimeoutMs: 120_000 } : undefined;
-    let emitted = false;
-    try {
-      for await (const ev of streamOnce(choice.backend, primaryOpts)) {
-        if (ev.type !== "model") emitted = true;
-        yield ev;
-      }
-      return;
-    } catch (err) {
-      // Provider failover: if the active provider died before emitting anything
-      // visible this step (524 storm, capacity exhaustion, socket reset), the
-      // SAME request can safely restart on another configured provider — the
-      // turn continues instead of dying. After partial output, never switch
-      // (would duplicate text/tool calls); surface the original error.
-      if (emitted || options.signal?.aborted || process.env.TUISEARCH_NO_PROVIDER_FAILOVER === "1") throw err;
-      const cfg = await loadProviders().catch(() => null);
-      if (!cfg) throw err;
-      let attempts = 0;
-      // User-curated custom providers first (their configured fallbacks), then builtins.
-      const builtinIds = new Set(PROVIDERS.map((p) => p.id));
-      const orderedDefs = [...allProviders().filter((d) => !builtinIds.has(d.id)), ...allProviders().filter((d) => builtinIds.has(d.id))];
-      const dbg = process.env.TUISEARCH_DEBUG_FAILOVER === "1";
-      // Time-budgeted, not count-budgeted: dead candidates usually fail in
-      // milliseconds (403/404/quota), so counting them starves live backups
-      // later in the list. Stop after ~60s of total failover effort.
-      const failoverDeadline = Date.now() + 60_000;
-      for (const def of orderedDefs) {
-        if (Date.now() > failoverDeadline || options.signal?.aborted) break;
-        if (def.id === choice.backend.id) continue;
-        const resolved = resolveProvider(def.id, cfg);
-        if (!resolved?.configured) continue;
-        const model = await canonicalModelId(def.id, resolved.model || choice.backend.model).catch(() => resolved.model || choice.backend.model);
-        if (!model) continue;
-        if (dbg) console.error(`[failover] candidate ${def.id} model=${model}`);
-        // Skip candidates whose (canonicalized) model is not even listed (typo'd
-        // model, unpulled Ollama model): a /models fetch is cached and far
-        // cheaper than burning failover time on a guaranteed 404.
-        const caps = await providerModelCapabilities(def.id).catch(() => []);
-        if (caps.length && !caps.some((c) => c.id === model)) {
-          if (dbg) console.error(`[failover] skip ${def.id}: configured model not listed`);
-          continue;
+    const primaryOpts = hasBackup ? { waitBudgetMs: 90_000, maxRetries: 8, attemptTimeoutMs: 120_000 } : undefined;
+    // If the whole provider chain stays down (gateway 502/503/504/524), keep
+    // retrying instead of ending the turn. The agent stays cancellable with Esc.
+    const retryDeadline = Date.now() + Math.max(config.providerRetryWaitMs, 60_000);
+    const visible = (ev: StreamEvent): boolean => ev.type !== "model" && ev.type !== "retry";
+    let round = 0;
+    for (;;) {
+      let emitted = false;
+      try {
+        for await (const ev of streamOnce(choice.backend, primaryOpts)) {
+          if (visible(ev)) emitted = true;
+          yield ev;
         }
-        attempts++;
-        const backup: ProviderBackend = {
-          id: resolved.definition.id,
-          api: resolved.definition.api,
-          baseUrl: resolved.baseUrl,
-          apiKey: resolved.apiKey,
-          model,
-          temperature: config.groqTemperature,
-          maxCompletionTokens: config.groqMaxCompletionTokens,
-          effort: cfg.effort,
-        };
-        try {
-          for await (const ev of streamOnce(backup, { waitBudgetMs: 30_000, maxRetries: 2, attemptTimeoutMs: 60_000 })) {
-            if (ev.type !== "model") emitted = true;
-            yield ev;
+        return;
+      } catch (err) {
+        // Provider failover: if the active provider died before emitting anything
+        // visible this step (524 storm, capacity exhaustion, socket reset), the
+        // SAME request can safely restart on another configured provider — the
+        // turn continues instead of dying. After partial output, never switch
+        // (would duplicate text/tool calls); surface the original error.
+        if (emitted || options.signal?.aborted) throw err;
+        // TUISEARCH_NO_PROVIDER_FAILOVER disables switching backends, but the
+        // same provider is still retried automatically below.
+        const cfg = process.env.TUISEARCH_NO_PROVIDER_FAILOVER === "1" ? null : await loadProviders().catch(() => null);
+        if (cfg) {
+          let attempts = 0;
+          // User-curated custom providers first (their configured fallbacks), then builtins.
+          const builtinIds = new Set(PROVIDERS.map((p) => p.id));
+          const orderedDefs = [...allProviders().filter((d) => !builtinIds.has(d.id)), ...allProviders().filter((d) => builtinIds.has(d.id))];
+          const dbg = process.env.TUISEARCH_DEBUG_FAILOVER === "1";
+          // Time-budgeted, not count-budgeted: dead candidates usually fail in
+          // milliseconds (403/404/quota), so counting them starves live backups
+          // later in the list. Stop after ~60s of total failover effort.
+          const failoverDeadline = Date.now() + 60_000;
+          for (const def of orderedDefs) {
+            if (Date.now() > failoverDeadline || options.signal?.aborted) break;
+            if (def.id === choice.backend.id) continue;
+            const resolved = resolveProvider(def.id, cfg);
+            if (!resolved?.configured) continue;
+            const model = await canonicalModelId(def.id, resolved.model || choice.backend.model).catch(() => resolved.model || choice.backend.model);
+            if (!model) continue;
+            if (dbg) console.error(`[failover] candidate ${def.id} model=${model}`);
+            // Skip candidates whose (canonicalized) model is not even listed (typo'd
+            // model, unpulled Ollama model): a /models fetch is cached and far
+            // cheaper than burning failover time on a guaranteed 404.
+            const caps = await providerModelCapabilities(def.id).catch(() => []);
+            if (caps.length && !caps.some((c) => c.id === model)) {
+              if (dbg) console.error(`[failover] skip ${def.id}: configured model not listed`);
+              continue;
+            }
+            attempts++;
+            const backup: ProviderBackend = {
+              id: resolved.definition.id,
+              api: resolved.definition.api,
+              baseUrl: resolved.baseUrl,
+              apiKey: resolved.apiKey,
+              model,
+              temperature: config.groqTemperature,
+              maxCompletionTokens: config.groqMaxCompletionTokens,
+              effort: cfg.effort,
+            };
+            try {
+              for await (const ev of streamOnce(backup, { waitBudgetMs: 30_000, maxRetries: 2, attemptTimeoutMs: 60_000 })) {
+                if (visible(ev)) emitted = true;
+                yield ev;
+              }
+              return;
+            } catch (failErr) {
+              if (emitted) throw failErr;
+              if (dbg) console.error(`[failover] ${def.id} failed: ${(failErr as Error).message.slice(0, 160)}`);
+              continue; // try the next configured provider
+            }
           }
-          return;
-        } catch (failErr) {
-          if (dbg) console.error(`[failover] ${def.id} failed: ${(failErr as Error).message.slice(0, 160)}`);
-          continue; // try the next configured provider
         }
+        if (!isRetryableProviderError(err)) throw err;
+        if (options.signal?.aborted) throw err;
+        if (Date.now() >= retryDeadline) throw err;
+        round++;
+        const wait = Math.max(5_000, retryAfterMs(null, Math.min(round + 1, 9)));
+        yield {
+          type: "retry",
+          attempt: round,
+          delayMs: wait,
+          message: `${choice.backend.id} gateway unavailable — retrying the provider chain: ${(err as Error).message.replace(/\s+/g, " ").slice(0, 180)}`,
+        };
+        await sleepAbortable(wait, options.signal);
+        if (options.signal?.aborted) throw err;
+        continue;
       }
-      throw err;
     }
   }
   const groq = await groqConnection();

@@ -37,6 +37,7 @@ export type CodingEvent =
   | { type: "todo"; todos: CodingTodo[] }
   | { type: "compact" }
   | { type: "auto_continue"; remaining: number; round: number }
+  | { type: "retry"; attempt: number; delayMs: number; message: string }
   | { type: "verify_nudge" }
   | { type: "doom_loop"; tool: string; count: number; stopped: boolean }
   | { type: "model"; model: string }
@@ -685,6 +686,8 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
           promptTokens += event.usage.prompt_tokens ?? 0;
           completionTokens += event.usage.completion_tokens ?? 0;
           if (event.usage.prompt_tokens) lastStepPromptTokens = event.usage.prompt_tokens;
+        } else if (event.type === "retry") {
+          yield { type: "retry", attempt: event.attempt, delayMs: event.delayMs, message: event.message };
         } else if (event.type === "model" && event.model !== servedModel) {
           servedModel = event.model;
           yield { type: "model", model: event.model };

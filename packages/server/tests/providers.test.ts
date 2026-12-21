@@ -201,6 +201,23 @@ describe("gateway 524 handling", () => {
     });
   });
 
+  test("keeps retrying transient gateway failures beyond the old 12-attempt cap", async () => {
+    const { streamOpenAiCompatible } = await import("../src/providers/generic");
+    await withFlakyGateway(20, async (baseUrl, hits) => {
+      let text = "";
+      const retries: number[] = [];
+      for await (const ev of streamOpenAiCompatible(backend(baseUrl), {
+        messages: [{ role: "user", content: "hi" }],
+      })) {
+        if (ev.type === "text") text += ev.text;
+        if (ev.type === "retry") retries.push(ev.attempt);
+      }
+      expect(text).toBe("OK");
+      expect(hits()).toBe(21);
+      expect(retries.length).toBeGreaterThan(12);
+    });
+  });
+
   test("persistent 524s fail with a sanitized message, not raw HTML", async () => {
     const { streamOpenAiCompatible, summarizeErrorBody } = await import("../src/providers/generic");
     expect(summarizeErrorBody(524, "<!DOCTYPE html><html>nope</html>")).toContain("524");

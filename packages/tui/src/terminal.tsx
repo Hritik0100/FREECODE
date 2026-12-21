@@ -914,6 +914,18 @@ export function App({ renderer }: { renderer: CliRenderer }) {
           addNotice(`auto-continue ${event.round}: ${event.remaining} todo(s) still open`);
           return;
         }
+        if (event.type === "retry") {
+          setModelState("pending");
+          setModelError(null);
+          // Stream retries are frequent during a gateway outage; keep the
+          // transcript readable while still showing that work is not stuck.
+          if (event.attempt === 1 || event.attempt % 5 === 0) {
+            addNotice(
+              `gateway busy — auto-retry #${event.attempt} in ${Math.max(1, Math.round(event.delayMs / 1_000))}s (esc cancels)`,
+            );
+          }
+          return;
+        }
         if (event.type === "verify_nudge") {
           addNotice("verify: code changed — asking agent to run checks before finishing");
           return;

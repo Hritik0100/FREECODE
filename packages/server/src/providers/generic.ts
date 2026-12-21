@@ -89,8 +89,18 @@ export function retryAfterMs(res: Response | null, attempt: number): number {
   return base + Math.floor(Math.random() * 1_000);
 }
 
+/** Whether an error thrown by a provider call is worth retrying automatically. */
+export function isRetryableProviderError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  if (isDailyQuotaExhausted(message)) return false;
+  if (/API error (?:408|425|429|5\d\d)\b/i.test(message)) return true;
+  if (/bad gateway|gateway timeout|origin timeout|origin unreachable|overloaded|capacity|rate.?limit|temporar/i.test(message)) return true;
+  if (/connection dropped|network error|fetch failed|timed out|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket|no response|empty response|provider stalled/i.test(message)) return true;
+  return false;
+}
+
 /** Wait, but wake up immediately when the turn is cancelled. */
-function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
     const timer = setTimeout(finish, ms);
@@ -222,7 +232,7 @@ export async function* streamOpenAiCompatible(
   // when they were needed. A separate overall deadline bounds the worst case.
   const waitBudgetMs = opts?.waitBudgetMs ?? config.providerRetryWaitMs;
   const overallDeadlineMs = Math.max(900_000, waitBudgetMs * 2);
-  const maxRetries = opts?.maxRetries ?? 12;
+  const maxRetries = opts?.maxRetries ?? config.providerMaxRetries;
   const attemptTimeoutMs = opts?.attemptTimeoutMs ?? 180_000;
   let waitedMs = 0;
   for (;;) {
@@ -260,6 +270,12 @@ export async function* streamOpenAiCompatible(
         const wait = retryAfterMs(null, retries);
         retries++;
         waitedMs += wait;
+        yield {
+          type: "retry",
+          attempt: retries,
+          delayMs: wait,
+          message: `${backend.id}: ${errorBody}`,
+        };
         await sleepAbortable(wait, options.signal);
         if (options.signal?.aborted) break;
         continue;
@@ -289,6 +305,12 @@ export async function* streamOpenAiCompatible(
             waitedMs += wait;
             res = null;
             errorBody = `connection dropped before any output (${detail})`;
+            yield {
+              type: "retry",
+              attempt: retries,
+              delayMs: wait,
+              message: `${backend.id}: ${errorBody}`,
+            };
             await sleepAbortable(wait, options.signal);
             continue;
           }
@@ -326,6 +348,12 @@ export async function* streamOpenAiCompatible(
       if (Date.now() - startedAt > overallDeadlineMs) break;
       retries++;
       waitedMs += wait;
+      yield {
+        type: "retry",
+        attempt: retries,
+        delayMs: wait,
+        message: `${backend.id} HTTP ${res.status}: ${summarizeErrorBody(res.status, errorBody)}`,
+      };
       await sleepAbortable(wait, options.signal);
       continue;
     }

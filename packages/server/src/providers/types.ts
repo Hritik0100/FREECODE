@@ -22,7 +22,9 @@ export type StreamEvent =
   | { type: "reasoning"; text: string }
   | { type: "tool_calls"; tool_calls: ToolCall[] }
   | { type: "usage"; usage: { prompt_tokens?: number; completion_tokens?: number } }
-  | { type: "model"; model: string };
+  | { type: "model"; model: string }
+  /** Transient gateway/provider failure — automatically retrying after delayMs. */
+  | { type: "retry"; attempt: number; delayMs: number; message: string };
 
 /** How much reasoning a model should spend, when the provider supports it. */
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
