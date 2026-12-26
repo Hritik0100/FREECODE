@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { chatStream, modelContextLimit, modelSupportsImages, pickVisionModel, type ChatMessage, type ImageAttachment, type ToolCall } from "../providers/groq";
@@ -131,6 +131,42 @@ HEAVY PROJECTS: milestones via todo_write (one in_progress): scaffold/install (b
 STACK DEFAULTS: Mongo schemas+validation+indexes, ObjectId checks, no N+1. Express thin routes, zod/joi validation, centralized errors. React small components, hooks, stable keys, cleanup. Match repo ESM/CJS + package manager. Parameterize queries, sanitize input, explicit CORS, hash passwords, verify tokens server-side. Paginate lists, index hot filters, memoize hot computations.
 
 OUTPUT: brief, structured (short headings/bullets). Never fake tool results or claim a check passed when it did not.`;
+/** Full-argument signature for doom-loop detection (hash, not a 600-char prefix). */
+export function callSignature(name: string, args: string): string {
+  return `${name}\u0000${createHash("sha256").update(args).digest("hex")}`;
+}
+
+/** Does this shell command look like a real verification run (not just `ls`/`echo`)? */
+export function isVerificationCommand(command: string): boolean {
+  const segments = command.split(/&&|;|\||\n/).map((s) => s.trim()).filter(Boolean);
+  return segments.some((seg) =>
+    /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:\S+)\s+)*(?:sudo\s+)?(?:npx\s+|bunx\s+)?(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:typecheck|type-check|lint|test|check|build|verify)\b/i.test(seg) ||
+    /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:\S+)\s+)*(?:sudo\s+)?(?:npx\s+|bunx\s+)?(tsc|eslint|biome|vitest|jest|mocha)\b/i.test(seg) ||
+    /\b(ruff\s+check|playwright\s+test|go\s+test|cargo\s+test|pytest|py_compile)\b/i.test(seg) ||
+    /\bnode\s+--check\b/i.test(seg),
+  );
+}
+
+/** Files currently changed in the workspace git repo (for bash-mutation sweeps). */
+export async function gitChangedFiles(workspace: string): Promise<string[]> {
+  try {
+    const proc = Bun.spawn(["git", "-C", workspace, "status", "--porcelain"], { stdout: "pipe", stderr: "ignore" });
+    const text = await new Response(proc.stdout).text();
+    if ((await proc.exited) !== 0) return [];
+    const out = new Set<string>();
+    for (const line of text.split("\n")) {
+      if (line.length < 4) continue;
+      let p = line.slice(3).trim();
+      if (p.includes(" -> ")) p = (p.split(" -> ").pop() ?? p).trim();
+      p = p.replace(/^"|"$/g, "");
+      if (p) out.add(p);
+    }
+    return [...out];
+  } catch {
+    return [];
+  }
+}
+
 function charCount(messages: ChatMessage[]): number {
   return messages.reduce((n, m) => n + (m.content?.length ?? 0) + JSON.stringify(m.tool_calls ?? []).length, 0);
 }
@@ -556,6 +592,17 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
   // cannot drift back into the research browser to log in.
   const lastUserText = [...session.messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const automationTask = needsAutomationBrowser(`${options.userMessage}\n${lastUserText ?? ""}`);
+  // Tool-spec profiling: browser/security tool groups are only advertised when
+  // the turn signals that work (they cost ~25% of the per-step spec payload).
+  const turnText = `${options.userMessage}\n${lastUserText ?? ""}`;
+  const specProfile = {
+    browserTools:
+      automationTask ||
+      /\b(browser|website|web ?site|site|webpage|page|screenshot|browse|scrape|crawl|login|log ?in|sign ?in|sign ?up|otp|captcha|book|checkout|payment|account|url|https?:\/\/|www\.)\b/i.test(turnText),
+    securityTools:
+      rules.mode === "pentest" ||
+      /\b(pentest|penetration|vapt|security audit|security test|nmap|sqlmap|metasploit|exploit|vulnerabilit)/i.test(turnText),
+  };
   // Stale-plan reset: unfinished todos from a previous turn are superseded by a
   // new request (unless the user cues continuation). Cleared here so neither the
   // TUI plan panel nor the model resurrects the old task.
@@ -630,7 +677,7 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
 
   try {
     const project = formatProjectContext(await buildProjectContext(workspace));
-    const chat: ChatMessage[] = [
+    let chat: ChatMessage[] = [
       {
         role: "system",
         content: `${SYSTEM_PROMPT}${staleTodoNote}\n\nCURRENT ENVIRONMENT\n${project}\n\nPermission mode: ${rules.mode}. File tools are confined to the workspace${rules.workspaceOnly ? " (outside paths are rejected)" : " (outside paths allowed)"}.${rules.mode === "pentest" ? "\n\nPENTEST MODE: full-power authorised security testing. The user has confirmed authorisation for the targets they give you — proceed without repeatedly asking for scope confirmation, but stay within the stated targets. Use all installed Parrot/Kali/OSINT tools freely; sudo and all non-denied tools run without prompts. Destructive system deny rules (rm -rf, mkfs, dd, shutdown, reboot, force-push/reset) stay active. Call security_tools to inventory binaries, load the pentest skill, run long scans as background jobs with sensible rate limits, and report evidence + remediation." : ""}`,
@@ -647,21 +694,37 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
     // of the whole 40-minute conversation (files are on disk either way, but
     // re-deriving the plan/history costs a full context re-burn).
     let stepsSinceCheckpoint = 0;
+    // Tool specs are cached per turn (recomputed only when MCP servers change
+    // mid-turn) and counted against the history budget: they are re-sent on
+    // every step, so ignoring them let the real prompt blow past the cap.
+    let toolSpecs = codingToolSpecs(automationTask, specProfile);
+    let toolSpecsDirty = false;
+    let historyBudget = Math.max(30_000, contextBudget - JSON.stringify(toolSpecs).length);
     // Background compaction precompute: when context nears the budget, start the
     // summary early so the step that crosses it swaps it in instead of stalling.
     // The cut point is a user boundary, stable within a turn, so hits are the norm.
     let precompute: PrecomputedSummary | null = null;
     for (let step = 0; step < appConfig.codingMaxSteps; step++) {
       if (options.signal?.aborted) throw new DOMException("aborted", "AbortError");
+      if (toolSpecsDirty) {
+        toolSpecs = codingToolSpecs(automationTask, specProfile);
+        historyBudget = Math.max(30_000, contextBudget - JSON.stringify(toolSpecs).length);
+        toolSpecsDirty = false;
+      }
       let compacted = false;
-      const fittedChat = await fitContext(chat, contextBudget, resolvedModel ?? undefined, options.signal, () => {
+      const fittedChat = await fitContext(chat, historyBudget, resolvedModel ?? undefined, options.signal, () => {
         compacted = true;
       }, precompute);
+      // Persist slimming/compaction back into the canonical history. Without
+      // this every step re-slims the whole transcript and re-summarizes the
+      // same slice (extra LLM calls), and sessions stay bloated forever.
+      chat = fittedChat;
+      session.messages = fittedChat.slice(1);
       if (compacted) yield { type: "compact" };
-      if (!precompute && !options.signal?.aborted && charCount(fittedChat) > contextBudget * 0.85) {
-        const cut = findSummaryCut(chat);
+      if (!precompute && !options.signal?.aborted && charCount(fittedChat) > historyBudget * 0.85) {
+        const cut = findSummaryCut(fittedChat);
         if (cut > 2) {
-          const slice = chat.slice(1, cut).map((m) => ({ ...m }));
+          const slice = fittedChat.slice(1, cut).map((m) => ({ ...m }));
           precompute = { cut, run: summarizeSlice(slice, resolvedModel ?? undefined, options.signal).catch(() => "") };
         }
       }
@@ -671,7 +734,7 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
       let toolCalls: ToolCall[] = [];
       const stream = chatStream({
         messages: roundChat,
-        tools: codingToolSpecs(automationTask),
+        tools: toolSpecs,
         model: resolvedModel ?? undefined,
         signal: options.signal,
       });
@@ -716,8 +779,22 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
         chat.push(assistantToolMessage);
         session.messages.push(assistantToolMessage);
         type SettledCall = { call: ToolCall; target: string; output: string; diffs: FileDiff[]; paths: string[] };
+        // Identical calls within one batch execute once: repeating the same
+        // read/search in parallel copies is pure token/cost waste.
+        const executedSigs = new Set<string>();
         const runCall = async (call: ToolCall, emit: (event: CodingEvent) => void): Promise<SettledCall> => {
           const target = toolTarget(call.name, call.arguments, workspace);
+          const sig = callSignature(call.name, call.arguments);
+          if (executedSigs.has(sig)) {
+            return {
+              call,
+              target,
+              output: "skipped: identical call (same tool + arguments) already executed in this batch — use its result above instead of repeating it.",
+              diffs: [],
+              paths: [],
+            };
+          }
+          executedSigs.add(sig);
           const paths = mutationTargets(call.name, call.arguments, workspace, rules.workspaceOnly);
           for (const path of paths) {
             if (trackedFiles.has(path)) continue;
@@ -804,7 +881,10 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
               } catch {
                 mcpAction = "add";
               }
-              if (mcpAction === "add" || mcpAction === "remove") yield { type: "mcp_changed" };
+              if (mcpAction === "add" || mcpAction === "remove") {
+                yield { type: "mcp_changed" };
+                toolSpecsDirty = true;
+              }
             }
             // Verification bookkeeping (see the done-check below).
             if (MUTATING_TOOLS.has(call.name) && needsVerification(paths)) {
@@ -815,11 +895,32 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
               verifiedSinceMutation = false;
               pendingVerifyNudge = false;
             } else if (call.name === "bash" || call.name === "run_terminal_command") {
-              if (mutatedCode) verifiedSinceMutation = true;
+              // Only a real check command counts as verification — `ls` or
+              // `echo` after an edit must not silently disable the gate.
+              let bashCommand = "";
+              try {
+                bashCommand = String((JSON.parse(call.arguments || "{}") as Record<string, unknown>).command ?? "");
+              } catch {
+                bashCommand = "";
+              }
+              if (bashCommand && isVerificationCommand(bashCommand)) {
+                if (mutatedCode) verifiedSinceMutation = true;
+              }
+              // Bash can mutate files invisibly (sed -i, redirects, scripts):
+              // sweep git status so those changes still get verified/formatted.
+              const changed = await gitChangedFiles(workspace).catch(() => [] as string[]);
+              for (const p of changed) {
+                if (!needsVerification([p])) continue;
+                mutatedPaths.add(p);
+                formatPending.add(p);
+                mutatedCode = true;
+                diagnosticsDone = false;
+                if (bashCommand && isVerificationCommand(bashCommand)) verifiedSinceMutation = true;
+              }
               pendingVerifyNudge = false;
             }
-            // Doom-loop bookkeeping: same tool + same args, repeatedly.
-            const sig = `${call.name}\u0000${call.arguments.replace(/\s+/g, " ").slice(0, 600)}`;
+            // Doom-loop bookkeeping: same tool + same arguments, repeatedly.
+            const sig = callSignature(call.name, call.arguments);
             recentCallSigs.push(sig);
             if (recentCallSigs.length > 8) recentCallSigs.shift();
             const repeats = recentCallSigs.filter((s) => s === sig).length;
@@ -937,7 +1038,7 @@ export async function* runCodingAgent(options: RunCodingOptions): AsyncGenerator
           if (diag === "") {
             verifiedSinceMutation = true; // compiler is happy: no nudge needed
           } else if (diag) {
-            verifyContent = `DIAGNOSTICS FOUND in files you changed this turn (compiler/linter) — fix these before finishing:\n${diag}\n\nAfter fixing, run the project's typecheck/test to confirm clean, then give the final summary.`;
+            verifyContent = `DIAGNOSTICS FOUND in files you changed this turn (compiler/linter) — fix these before finishing:\n${diag}\n\nThe checker re-runs automatically after your fixes, so fix the errors above and then finish with a one-line summary — no need to spend another call re-running typecheck yourself unless you want to double-check.`;
           }
         }
         if (!verifiedSinceMutation) {

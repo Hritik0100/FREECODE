@@ -54,7 +54,7 @@ export function isDailyQuotaExhausted(body: string): boolean {
  * round trip on *every* turn. Remember the rejection per provider so later
  * turns skip the doomed first request.
  */
-const providerParamPrefs = new Map<string, { noUsage?: boolean; noEffort?: boolean }>();
+const providerParamPrefs = new Map<string, { noUsage?: boolean; noEffort?: boolean; noCacheKey?: boolean }>();
 
 /**
  * Gateways front their origin with Cloudflare: a slow origin comes back as a
@@ -208,6 +208,10 @@ export async function* streamOpenAiCompatible(
   // below drops it, so a saved effort never breaks an ordinary model.
   const effort = options.effort ?? backend.effort;
   if (effort && !prefs.noEffort) params.reasoning_effort = effort;
+  // Stable cache key so OpenAI-compatible providers can reuse the (large,
+  // mostly static) prompt prefix across steps instead of re-billing it.
+  // Gateways that reject unknown fields get one 400, then we remember.
+  if (!prefs.noCacheKey) params.prompt_cache_key = `${backend.id}:${backend.model}`.slice(0, 64);
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -322,6 +326,12 @@ export async function* streamOpenAiCompatible(
       }
     }
     errorBody = (await res.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 300);
+    if (res.status === 400 && adjust < 4 && /prompt_cache_key/i.test(errorBody)) {
+      providerParamPrefs.set(backend.id, { ...providerParamPrefs.get(backend.id), noCacheKey: true });
+      delete params.prompt_cache_key;
+      adjust++;
+      continue;
+    }
     if (res.status === 400 && adjust < 4 && /stream_options|include_usage/i.test(errorBody)) {
       providerParamPrefs.set(backend.id, { ...providerParamPrefs.get(backend.id), noUsage: true });
       delete params.stream_options;
@@ -415,6 +425,17 @@ function wireAnthropicMessages(messages: ChatMessage[]): { system: string; messa
     }
     out.push({ role: message.role === "assistant" ? "assistant" : "user", content });
   }
+  // Rolling cache breakpoint: mark the last block of the last message so the
+  // whole history prefix (tool results included) is cacheable next step.
+  // Without it only the system/tools benefit and every prior tool result is
+  // re-billed uncached on each step.
+  const last = out[out.length - 1];
+  if (last && last.content.length) {
+    const block = last.content[last.content.length - 1] as { type: string; cache_control?: { type: string } };
+    if (block.type === "text" || block.type === "tool_result" || block.type === "tool_use") {
+      block.cache_control = { type: "ephemeral" };
+    }
+  }
   return { system, messages: out };
 }
 
@@ -466,7 +487,27 @@ export async function* streamAnthropic(
   let buffer = "";
 
   while (true) {
-    const { done, value } = await reader.read();
+    // Stall guard (matches the OpenAI-compatible reader): a held-open stream
+    // with no bytes must fail instead of hanging the turn forever.
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    let read: Awaited<ReturnType<typeof reader.read>>;
+    try {
+      read = await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          stallTimer = setTimeout(
+            () => reject(new Error(`anthropic provider stalled: no data for 180s (${backend.model})`)),
+            180_000,
+          );
+        }),
+      ]);
+    } catch (err) {
+      await reader.cancel().catch(() => undefined);
+      throw err;
+    } finally {
+      if (stallTimer) clearTimeout(stallTimer);
+    }
+    const { done, value } = read;
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     let sep: number;

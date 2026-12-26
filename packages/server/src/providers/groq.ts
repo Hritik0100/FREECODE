@@ -654,13 +654,22 @@ export async function* chatStream(options: ChatOptions): AsyncGenerator<StreamEv
 
     while (true) {
       let chunk: Awaited<ReturnType<typeof reader.read>>;
+      let stallTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        chunk = await reader.read();
+        chunk = await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            stallTimer = setTimeout(() => reject(new Error(`groq provider stalled: no data for 180s (${model})`)), 180_000);
+          }),
+        ]);
       } catch {
-        // Socket reset mid-stream (ECONNRESET on free gateways): stop reading
-        // here; the silent-retry below reopens when nothing was emitted.
+        // Socket reset / stall mid-stream (ECONNRESET on free gateways): stop
+        // reading here; the silent-retry below reopens when nothing was emitted.
+        await reader.cancel().catch(() => undefined);
         streamDropped = true;
         break;
+      } finally {
+        if (stallTimer) clearTimeout(stallTimer);
       }
       if (chunk.done) break;
       const value = chunk.value;

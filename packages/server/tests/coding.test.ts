@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decidePermission, commandSegments, globToRegExp, ruleMatches, validatePermissions, type PermissionConfig } from "../src/coding/permissions";
 import { diffText, globMatch, resolveWorkspacePath, walkWorkspace } from "../src/coding/fsutils";
-import { codingTools, decodeBingResultUrl, decodeSearchResultUrl, executeCodingTool, needsAutomationBrowser, parseBingResults, parseDuckDuckGoResults, replaceExact, toolTarget, type CodingToolContext, type CodingTodo } from "../src/coding/tools";
+import { codingToolSpecs, codingTools, decodeBingResultUrl, decodeSearchResultUrl, executeCodingTool, needsAutomationBrowser, parseBingResults, parseDuckDuckGoResults, replaceExact, toolTarget, type CodingToolContext, type CodingTodo } from "../src/coding/tools";
 import { createSession, deleteSession, forkSession, loadCustomCommands, loadSession, saveSession, stripImagesForStorage } from "../src/coding/context";
-import { composeEmptyFinal, findSummaryCut, isContinuationCue, needsVerification, runTypeDiagnostics, shouldResetStaleTodos } from "../src/coding/runtime";
+import { callSignature, composeEmptyFinal, findSummaryCut, isContinuationCue, isVerificationCommand, needsVerification, runTypeDiagnostics, shouldResetStaleTodos } from "../src/coding/runtime";
 import { modelSupportsImages } from "../src/providers/groq";
 import { executeTool } from "../src/agent/tools";
 
@@ -161,6 +161,60 @@ describe("coding tools", () => {
     expect(res.output).toContain("ffuf");
     expect(res.output).toContain("# Install hint");
     expect(toolTarget("security_tools", JSON.stringify({ category: "Web" }), workspace)).toBe("Web");
+  });
+
+  test("tool specs are slimmed and profiled (structure preserved)", () => {
+    const full = codingToolSpecs(false);
+    expect(JSON.stringify(full).length).toBeLessThan(20_500);
+    const bash = full.find((s) => s.function.name === "bash");
+    expect(bash?.function.parameters.required).toEqual(["command", "description"]);
+    const browser = full.find((s) => s.function.name === "browser");
+    const actionEnum = (browser?.function.parameters as any)?.properties?.action?.enum as string[];
+    expect(actionEnum).toContain("snapshot");
+    const codingOnly = codingToolSpecs(false, { browserTools: false, securityTools: false });
+    const names = codingOnly.map((s) => s.function.name);
+    expect(names).not.toContain("browser");
+    expect(names).not.toContain("security_tools");
+    expect(names).toContain("bash");
+    expect(names).toContain("mcp");
+    expect(JSON.stringify(codingOnly).length).toBeLessThan(JSON.stringify(full).length - 3_000);
+  });
+
+  test("replaceExact failure points at the closest line", () => {
+    const text = ["line one", "const answer = 41;", "return answer;"].join("\n");
+    const out = replaceExact(text, "const answer = 42;", "const answer = 43;");
+    expect("error" in out).toBe(true);
+    if ("error" in out) {
+      expect(out.error).toContain("Closest match near line 2");
+      expect(out.error).toContain("const answer = 41;");
+    }
+    const ok = replaceExact(text, "const answer = 41;", "const answer = 43;");
+    expect("next" in ok && ok.next.includes("43")).toBe(true);
+  });
+
+  test("apply_patch rejects stale deletions instead of silently dropping them", async () => {
+    await writeFile(join(workspace, "patchme.ts"), "alpha\nbeta\n");
+    const res = await run("apply_patch", {
+      operation: { type: "update_file", path: "patchme.ts", diff: "-gamma\n+delta" },
+    });
+    expect(res.output).toContain("patch deletion not found");
+  });
+
+  test("verification commands are recognized, plain shell is not", () => {
+    expect(isVerificationCommand("npm run typecheck")).toBe(true);
+    expect(isVerificationCommand("bun test")).toBe(true);
+    expect(isVerificationCommand("npx tsc --noEmit")).toBe(true);
+    expect(isVerificationCommand("pytest -q")).toBe(true);
+    expect(isVerificationCommand("ls -la")).toBe(false);
+    expect(isVerificationCommand("echo test done")).toBe(false);
+    expect(isVerificationCommand("cat package.json")).toBe(false);
+  });
+
+  test("callSignature hashes the full arguments", () => {
+    const a = callSignature("write_file", `{"path":"a.ts","content":"${"x".repeat(5000)}1"}`);
+    const b = callSignature("write_file", `{"path":"a.ts","content":"${"x".repeat(5000)}2"}`);
+    expect(a).not.toBe(b);
+    expect(callSignature("bash", "{}")).toBe(callSignature("bash", "{}"));
   });
 
   test("glob and grep find code in the workspace", async () => {

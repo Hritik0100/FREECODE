@@ -54,7 +54,7 @@ export const config = {
   // Token-lean defaults: every step re-sends system prompt + tool specs + history,
   // so these caps are multipliers on cost. Raise them only for giant repos.
   codingMaxSteps: Number(str("TUISEARCH_CODING_MAX_STEPS", "100")),
-  codingContextChars: Number(str("TUISEARCH_CODING_CONTEXT_CHARS", "70000")),
+  codingContextChars: Number(str("TUISEARCH_CODING_CONTEXT_CHARS", "160000")),
   codingToolOutputChars: Number(str("TUISEARCH_CODING_TOOL_OUTPUT_CHARS", "6000")),
   perchanceTimeoutMs: Number(str("TUISEARCH_PERCHANCE_TIMEOUT_MS", "150000")),
   // Total wait budget for transient provider capacity/overload retries (429/5xx)

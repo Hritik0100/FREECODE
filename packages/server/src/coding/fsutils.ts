@@ -76,6 +76,15 @@ export function globMatch(pattern: string, path: string): boolean {
   return expandBraces(pattern).some((p) => globToRegExp(p).test(toPosix(path)));
 }
 
+/** Compile a glob once and reuse it for many paths (grep/glob over whole trees). */
+export function compileGlob(pattern: string): (path: string) => boolean {
+  const regexes = expandBraces(pattern).map((p) => globToRegExp(p));
+  return (path: string) => {
+    const posix = toPosix(path);
+    return regexes.some((r) => r.test(posix));
+  };
+}
+
 export const DEFAULT_CODE_GLOB = "**/*.{ts,tsx,js,jsx,mjs,cjs,json,md,py,go,rs,java,css,scss,html,yml,yaml,sql,sh}";
 
 export async function walkWorkspace(
@@ -87,8 +96,9 @@ export async function walkWorkspace(
   const out: string[] = [];
   const queue: string[] = [root];
 
-  while (queue.length && out.length < maxFiles) {
-    const dir = queue.shift()!;
+  // Index pointer instead of shift(): shift() is O(n) per call on long queues.
+  for (let qi = 0; qi < queue.length && out.length < maxFiles; qi++) {
+    const dir = queue[qi];
     let entries;
     try {
       entries = await readdir(dir, { withFileTypes: true });
@@ -113,8 +123,9 @@ export async function readText(absolute: string, maxBytes = 200_000): Promise<st
   if (!info.isFile()) throw new Error(`not a file: ${absolute}`);
   const handle = await open(absolute, "r");
   try {
-    const buf = Buffer.alloc(maxBytes);
-    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
+    const size = Math.min(maxBytes, info.size);
+    const buf = Buffer.alloc(size);
+    const { bytesRead } = await handle.read(buf, 0, size, 0);
     const text = buf.subarray(0, bytesRead).toString("utf8");
     return info.size > bytesRead ? text + `\n…[truncated: ${info.size - bytesRead} bytes omitted]` : text;
   } finally {

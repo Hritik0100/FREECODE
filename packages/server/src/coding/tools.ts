@@ -33,6 +33,7 @@ import {
 } from "./permissions";
 import {
   DEFAULT_CODE_GLOB,
+  compileGlob,
   diffText,
   globMatch,
   numberLines,
@@ -758,7 +759,37 @@ export function replaceExact(text: string, oldString: string, newString: string,
     }
     if (ok) starts.push(s);
   }
-  if (starts.length === 0) return { error: "oldString not found" };
+  if (starts.length === 0) {
+    // No match at any tier: point at the closest line so the model can fix
+    // old_string in ONE more step instead of re-reading the whole file.
+    const firstNeedle = needleKeys.find((k) => k) ?? "";
+    let bestLine = -1;
+    let bestScore = 0;
+    if (firstNeedle) {
+      const needleWords = new Set(firstNeedle.split(/\s+/).filter(Boolean));
+      hayLines.forEach((line, idx) => {
+        const words = new Set(key(line).split(/\s+/).filter(Boolean));
+        let score = 0;
+        for (const w of needleWords) if (words.has(w)) score++;
+        if (score > bestScore) {
+          bestScore = score;
+          bestLine = idx;
+        }
+      });
+    }
+    if (bestLine >= 0 && bestScore > 0) {
+      const from = Math.max(0, bestLine - 1);
+      const to = Math.min(hayLines.length - 1, bestLine + 1);
+      const snippet = hayLines
+        .slice(from, to + 1)
+        .map((l, j) => `${from + j + 1}: ${l}`)
+        .join("\n");
+      return {
+        error: `oldString not found. Closest match near line ${bestLine + 1}:\n${snippet}`,
+      };
+    }
+    return { error: "oldString not found" };
+  }
   if (starts.length > 1 && !allowMultiple) {
     return { error: `oldString appears ${starts.length} times (whitespace-insensitive match); include more context or set allowMultiple=true` };
   }
@@ -1070,7 +1101,7 @@ export const codingTools: CodingToolDef[] = [
   {
     name: "edit_file",
     description:
-      "Replace an exact string in a file. old_string must be unique unless replace_all is true. Read the file first and include enough context to make the match unambiguous.",
+      "Replace a string in a file (must be unique unless replace_all). Matching is tiered: exact → quote/dash-normalized → whitespace-insensitive (indentation drift tolerated). On failure it returns the closest matching lines so you can fix old_string without re-reading the whole file. Read the file first and include enough context to be unambiguous.",
     parameters: {
       type: "object",
       properties: {
@@ -1177,23 +1208,28 @@ export const codingTools: CodingToolDef[] = [
       const items = Array.isArray(args.paths) ? args.paths.slice(0, 20) : [];
       const auth = await authorize(ctx, { tool: "read_files", target: `${items.length} files` });
       if (!auth.ok) return { output: `error: ${auth.reason}` };
-      const blocks: string[] = [];
-      for (const raw of items) {
+      // Bounded-parallel reads (order preserved): this is the prescribed
+      // batching path, so sequential awaits would waste a whole step.
+      const readOne = async (raw: unknown): Promise<string> => {
         const item = typeof raw === "string" ? { path: raw } : (raw as Record<string, unknown>);
         const t = targetOf(ctx, str(item.path));
-        if ("error" in t) {
-          blocks.push(`### ${str(item.path)}\nerror: ${t.error}`);
-          continue;
-        }
+        if ("error" in t) return `### ${str(item.path)}\nerror: ${t.error}`;
         try {
           const text = await readText(t.absolute, 2_000_000);
           const lines = text.split("\n");
           const offset = Math.max(1, Math.floor(num(item.offset, 1)));
           const limit = Math.min(2_000, Math.max(1, Math.floor(num(item.limit, 400))));
-          blocks.push(`### ${t.target}\n${numberLines(lines.slice(offset - 1, offset - 1 + limit).join("\n"), offset)}`);
+          return `### ${t.target}\n${numberLines(lines.slice(offset - 1, offset - 1 + limit).join("\n"), offset)}`;
         } catch (err) {
-          blocks.push(`### ${t.target}\nerror: ${(err as Error).message}`);
+          return `### ${str(item.path)}\nerror: ${(err as Error).message}`;
         }
+      };
+      const blocks: string[] = new Array(items.length);
+      for (let i = 0; i < items.length; i += 8) {
+        const done = await Promise.all(items.slice(i, i + 8).map((raw) => readOne(raw)));
+        done.forEach((block, j) => {
+          blocks[i + j] = block;
+        });
       }
       return { output: truncateOutput(blocks.join("\n\n") || "no files requested", ctx.rules.maxOutputChars) };
     },
@@ -1428,13 +1464,18 @@ export const codingTools: CodingToolDef[] = [
             if (line.startsWith("-")) {
               const needle = line.slice(1);
               const found = source.indexOf(needle, cursor);
-              if (found >= 0) {
-                result.push(...source.slice(cursor, found));
-                cursor = found + 1;
-              }
+              // Strict: a deletion that does not match reality means the patch
+              // is stale — fail loudly instead of silently dropping lines.
+              if (found < 0) throw new Error(`patch deletion not found in ${t.target}: ${needle.slice(0, 120)}`);
+              result.push(...source.slice(cursor, found));
+              cursor = found + 1;
             } else if (line.startsWith("+")) result.push(line.slice(1));
             else if (line.startsWith(" ")) {
-              result.push(line.slice(1));
+              const expected = line.slice(1);
+              if (source[cursor] !== expected) {
+                throw new Error(`patch context mismatch in ${t.target} at line ${cursor + 1}: expected "${expected.slice(0, 80)}", found "${(source[cursor] ?? "").slice(0, 80)}"`);
+              }
+              result.push(expected);
               cursor++;
             }
           }
@@ -1687,7 +1728,9 @@ export const codingTools: CodingToolDef[] = [
       const t = targetOf(ctx, base);
       if ("error" in t) return { output: `error: ${t.error}` };
       let files = await walkWorkspace(t.absolute);
-      files = files.filter((f) => globMatch(pattern, f) || (!pattern.includes("/") && globMatch(`**/${pattern}`, f)));
+      const matcher = compileGlob(pattern);
+      const fallback = pattern.includes("/") ? null : compileGlob(`**/${pattern}`);
+      files = files.filter((f) => matcher(f) || (fallback ? fallback(f) : false));
       const limit = Math.min(500, Math.max(1, Math.floor(num(args.limit, 200))));
       const shown = files.slice(0, limit);
       return { output: shown.length ? shown.join("\n") + (files.length > shown.length ? `\n…[${files.length - shown.length} more]` : "") : "no files matched" };
@@ -1736,44 +1779,54 @@ export const codingTools: CodingToolDef[] = [
         ? await walkWorkspace(t.absolute)
         : [toPosix(t.target)];
       const fileGlob = str(args.glob) || DEFAULT_CODE_GLOB;
+      const fileMatcher = compileGlob(fileGlob);
       const context = Math.min(10, Math.max(0, Math.floor(num(args.context, 0))));
       const headLimit = Math.min(500, Math.max(1, Math.floor(num(args.head_limit, 200))));
       const lines: string[] = [];
       const matchedFiles: string[] = [];
       let total = 0;
 
-      for (const rel of files) {
-        if (!globMatch(fileGlob, rel)) continue;
+      // Bounded-parallel file reads (order preserved): sequential awaits turn
+      // a whole-tree grep into a multi-second stall on large repos.
+      const candidates = files.filter((rel) => fileMatcher(rel));
+      const scanOne = async (rel: string): Promise<{ rel: string; hits: number[]; all: string[] } | null> => {
         const absolute = info.isDirectory() ? join(t.absolute, rel) : t.absolute;
         let text: string;
         try {
           text = await readText(absolute, 1_000_000);
         } catch {
-          continue;
+          return null;
         }
         const all = text.split("\n");
+        const local = new RegExp(regex.source, regex.flags);
         const hits: number[] = [];
         all.forEach((line, i) => {
-          regex.lastIndex = 0;
-          if (regex.test(line)) hits.push(i);
+          local.lastIndex = 0;
+          if (local.test(line)) hits.push(i);
         });
-        if (!hits.length) continue;
-        matchedFiles.push(rel);
-        total += hits.length;
-        if (mode === "files_with_matches") continue;
-        if (mode === "count") {
-          lines.push(`${rel}: ${hits.length}`);
-          continue;
-        }
-        const emitted = new Set<number>();
-        for (const hit of hits) {
-          for (let i = Math.max(0, hit - context); i <= Math.min(all.length - 1, hit + context); i++) {
-            if (emitted.has(i)) continue;
-            emitted.add(i);
-            lines.push(`${rel}:${i + 1}:${all[i]}`);
+        return hits.length ? { rel, hits, all } : null;
+      };
+      for (let ci = 0; ci < candidates.length; ci += 8) {
+        const results = await Promise.all(candidates.slice(ci, ci + 8).map((rel) => scanOne(rel)));
+        for (const found of results) {
+          if (!found) continue;
+          const { rel, hits, all } = found;
+          matchedFiles.push(rel);
+          total += hits.length;
+          if (mode === "files_with_matches") continue;
+          if (mode === "count") {
+            lines.push(`${rel}: ${hits.length}`);
+            continue;
+          }
+          const emitted = new Set<number>();
+          for (const hit of hits) {
+            for (let i = Math.max(0, hit - context); i <= Math.min(all.length - 1, hit + context); i++) {
+              if (emitted.has(i)) continue;
+              emitted.add(i);
+              if (lines.length < headLimit) lines.push(`${rel}:${i + 1}:${all[i]}`);
+            }
             if (lines.length >= headLimit) break;
           }
-          if (lines.length >= headLimit) break;
         }
         if (lines.length >= headLimit) break;
       }
@@ -3001,23 +3054,63 @@ function subAgentSpecs(): ToolSpec[] {
  * When `excludeMcpBrowser` is true, chrome-devtools tools are not even offered
  * to the model, in addition to the permission-layer deny rules.
  */
-export function codingToolSpecs(excludeMcpBrowser = false): ToolSpec[] {
+/**
+ * Slim a JSON schema for the wire: truncate prose descriptions (the expensive
+ * part re-sent every step) while keeping structure — types, required fields,
+ * enums and nesting — intact so the model can still call tools correctly.
+ */
+function slimSchemaValue(value: unknown, descCap: number): unknown {
+  if (Array.isArray(value)) return value.map((v) => slimSchemaValue(v, descCap));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === "description" && typeof v === "string") {
+        out[k] = v.length > descCap ? v.slice(0, descCap - 1) + "…" : v;
+      } else {
+        out[k] = slimSchemaValue(v, descCap);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function slimToolSpec(spec: ToolSpec, descCap = 200, paramDescCap = 60): ToolSpec {
+  const fn = spec.function;
+  const description = fn.description && fn.description.length > descCap ? fn.description.slice(0, descCap - 1) + "…" : fn.description;
+  return {
+    type: "function",
+    function: {
+      name: fn.name,
+      description,
+      parameters: slimSchemaValue(fn.parameters, paramDescCap) as Record<string, unknown>,
+    },
+  };
+}
+
+export function codingToolSpecs(
+  excludeMcpBrowser = false,
+  profile?: { browserTools?: boolean; securityTools?: boolean },
+): ToolSpec[] {
+  // Specs are re-sent on EVERY model step, so prose is capped hard (structure,
+  // names, required fields and enums are preserved). Measured baseline before
+  // slimming: 21,446 chars for built-ins alone; MCP schemas get the same trim
+  // so a chatty MCP server cannot dwarf the built-in set. Niche tool groups
+  // (browser automation, security inventory) are injected only when the turn
+  // actually signals that work — they are ~25% of the spec payload combined.
   const specs: ToolSpec[] = codingTools
     .filter((t) => !t.hidden)
-    .map((t) => ({
-      type: "function" as const,
-      function: { name: t.name, description: t.description, parameters: t.parameters },
-    }));
-  // MCP descriptions can be paragraphs long and are re-sent every step; cap them.
-  // Tool names + parameters stay intact, and the system prompt explains the research browser.
+    .filter((t) => profile?.browserTools !== false || !t.name.startsWith("browser"))
+    .filter((t) => profile?.securityTools !== false || t.name !== "security_tools")
+    .map((t) =>
+      slimToolSpec({
+        type: "function" as const,
+        function: { name: t.name, description: t.description, parameters: t.parameters },
+      }),
+    );
   const mcp = mcpSpecs()
     .filter((spec) => !excludeMcpBrowser || !spec.function.name.startsWith("mcp__chrome-devtools__"))
-    .map((spec) => {
-      const d = spec.function.description ?? "";
-      return d.length > 320
-        ? { ...spec, function: { ...spec.function, description: d.slice(0, 317) + "…" } }
-        : spec;
-    });
+    .map((spec) => slimToolSpec(spec, 160, 60));
   return [...specs, ...mcp];
 }
 

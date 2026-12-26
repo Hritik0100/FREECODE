@@ -145,11 +145,15 @@ configs are picked up automatically on the next `/mcps` open. CLI works too:
 
 Every model step re-sends the system prompt, tool specs and history, so FREECODE keeps
 that fixed cost low by default: a compact system prompt, short tool descriptions
-(pure alias tools are hidden from the advertised specs but still callable), a lean
-project context (capped tree/README/git), tool outputs capped at 6k chars for the
-model, and deterministic slimming of old history each step (old tool results trimmed,
-old tool-call arguments — often whole file contents — collapsed to path stubs; files
-on disk stay the source of truth). The per-turn history budget is 70k chars
+(pure alias tools are hidden from the advertised specs but still callable), tool specs
+slimmed + profiled per turn (browser/security tool groups are only advertised when the
+request signals that work — coding turns carry ~14k chars of specs instead of ~21k),
+cached per turn instead of rebuilt every step, and counted against the history budget.
+Compaction is persisted (summaries replace the slimmed slice in the saved session, so
+the summarizer never re-runs on the same slice), old history is slimmed deterministically
+each step (old tool results trimmed, old tool-call arguments — often whole file
+contents — collapsed to path stubs; files on disk stay the source of truth). The per-turn
+history budget is 160k chars
 (`FREECODE_CODING_CONTEXT_CHARS`), steps capped at 100
 (`FREECODE_CODING_MAX_STEPS`), tool output at 6000 chars
 (`FREECODE_CODING_TOOL_OUTPUT_CHARS`) — raise them only for giant repos. Each finished

@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { chmod } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -137,9 +137,18 @@ export function providerById(id: string): ProviderDefinition | undefined {
   return PROVIDERS.find((p) => p.id === key) ?? customProviders.get(key);
 }
 
+const providersCache = new Map<string, { mtimeMs: number; size: number; value: ProvidersConfig }>();
+
 export async function loadProviders(): Promise<ProvidersConfig> {
+  const path = providerPath();
   try {
-    const parsed = JSON.parse(await readFile(providerPath(), "utf8")) as Partial<ProvidersConfig>;
+    const st = await stat(path).catch(() => null);
+    const hit = providersCache.get(path);
+    if (st && hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      registerCustomProviders(hit.value.custom ?? {});
+      return structuredClone(hit.value);
+    }
+    const parsed = JSON.parse(await readFile(path, "utf8")) as Partial<ProvidersConfig>;
     // Register custom definitions first: the entry filter below and every later
     // lookup use providerById(), which must already know these ids.
     const custom = parsed.custom && typeof parsed.custom === "object" ? parsed.custom : {};
@@ -176,7 +185,9 @@ export async function loadProviders(): Promise<ProvidersConfig> {
     } else {
       hidden = [];
     }
-    return { version: 1, active, effort, entries, custom, hidden };
+    const config: ProvidersConfig = { version: 1, active, effort, entries, custom, hidden };
+    if (st) providersCache.set(path, { mtimeMs: st.mtimeMs, size: st.size, value: structuredClone(config) });
+    return config;
   } catch {
     registerCustomProviders({});
     return structuredClone(DEFAULT_CONFIG);
@@ -203,6 +214,7 @@ export async function saveProviders(next: ProvidersConfig): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify(next, null, 2) + "\n", "utf8");
   await chmod(path, 0o600).catch(() => undefined);
+  providersCache.delete(path);
 }
 
 export function maskKey(key?: string): string {
