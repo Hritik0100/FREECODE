@@ -1045,6 +1045,82 @@ export function StatusBar({
 }
 
 /** Right-hand session panel (OpenCode-style): title, context usage, MCP servers. Hidden on narrow terminals or when the browser pane is open. */
+function redactTitle(text: string): string {
+  return text
+    .replace(/\bBearer\s+\S+/gi, "Bearer •••")
+    .replace(/\b(?:fgmc|fgp|sk|pk|ghp|gho|AKIA)[-_A-Za-z0-9]{8,}\b/g, "•••")
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "•••");
+}
+
+/** OpenCode-style session tabs across the top: click a tab to resume that
+ * session, click + for a fresh one. Titles are secret-redacted like the sidebar. */
+export function SessionTabs({
+  tabs,
+  activeId,
+  onSelect,
+  onNew,
+}: {
+  tabs: { id: string; title: string }[];
+  activeId: string | null;
+  onSelect: (id: string) => void;
+  onNew: () => void;
+}) {
+  const { width } = useTerminalDimensions();
+  if ((width || 0) < 60 || !tabs.length) return null;
+  return (
+    <box
+      style={{
+        flexDirection: "row",
+        flexShrink: 0,
+        height: 2,
+        border: ["bottom"],
+        borderColor: colors.border,
+        backgroundColor: colors.bg,
+        paddingLeft: 1,
+        paddingRight: 1,
+        alignItems: "center",
+      }}
+    >
+      {tabs.map((tab) => {
+        const active = tab.id === activeId || (tab.id === "__new__" && !activeId);
+        const label = redactTitle(tab.title.trim() || "Session");
+        const shown = label.length > 30 ? `${label.slice(0, 29)}…` : label;
+        return (
+          <box
+            key={tab.id}
+            style={{
+              flexShrink: 0,
+              marginRight: 1,
+              paddingLeft: 1,
+              paddingRight: 1,
+              height: 1,
+              backgroundColor: active ? colors.surfaceAlt : undefined,
+              border: active ? ["bottom"] : undefined,
+              borderColor: active ? colors.orange : undefined,
+            }}
+            onMouseDown={() => {
+              if (tab.id !== "__new__") onSelect(tab.id);
+            }}
+          >
+            <text
+              content={shown}
+              fg={active ? colors.text : colors.faint}
+              attributes={active ? TextAttributes.BOLD : TextAttributes.NONE}
+              wrapMode="none"
+            />
+          </box>
+        );
+      })}
+      <box
+        style={{ flexShrink: 0, paddingLeft: 1, paddingRight: 1, height: 1 }}
+        onMouseDown={() => onNew()}
+      >
+        <text content="+" fg={colors.dim} attributes={TextAttributes.BOLD} wrapMode="none" />
+      </box>
+    </box>
+  );
+}
+
 export function SessionSidebar({
   title,
   contextTokens,
@@ -1062,12 +1138,7 @@ export function SessionSidebar({
   if ((width || 0) < 120) return null;
   // Defense in depth for sessions saved before title sanitization existed:
   // never render bearer tokens / long secrets in the sidebar title.
-  const safeTitle = title
-    ? title
-        .replace(/\bBearer\s+\S+/gi, "Bearer •••")
-        .replace(/\b(?:fgmc|fgp|sk|pk|ghp|gho|AKIA)[-_A-Za-z0-9]{8,}\b/g, "•••")
-        .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "•••")
-    : title;
+  const safeTitle = title ? redactTitle(title) : title;
   return (
     <box
       style={{

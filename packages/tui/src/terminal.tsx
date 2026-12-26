@@ -61,6 +61,7 @@ import {
   CommandPalette,
   ComposerMeta,
   SessionSidebar,
+  SessionTabs,
   QuestionBox,
   InputBox,
   LoadingLine,
@@ -409,6 +410,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
   const assistantIdRef = useRef<string | null>(null);
   const thoughtIdRef = useRef<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState("");
+  const [sessionTabs, setSessionTabs] = useState<SessionSummary[]>([]);
   const sessionIdRef = useRef<string | null>(null);
   const workspaceRef = useRef(initialWorkspace);
   // Empty means "let the server use its active provider's model". The TUI
@@ -574,6 +576,35 @@ export function App({ renderer }: { renderer: CliRenderer }) {
     sessionIdRef.current = id;
     setSessionIdState(id);
   }, []);
+
+  /** Reload the session tab list for the current workspace (tab bar on top). */
+  const refreshSessionTabs = useCallback(async () => {
+    try {
+      const data = await apiGet<{ sessions: SessionSummary[] }>(
+        `/api/coding/sessions?workspace=${encodeURIComponent(workspaceRef.current)}`,
+      );
+      setSessionTabs(data.sessions ?? []);
+    } catch {
+      // offline — keep the last known tabs
+    }
+  }, []);
+
+  /** The "+" tab / /new: blank conversation, fresh session on next message. */
+  const startNewSession = useCallback(() => {
+    if (busyRef.current) return;
+    setMessages([]);
+    setSession(null);
+    setSessionTitle("");
+    setTodos([]);
+    setTokens(0);
+    setLastUsage(null);
+    assistantIdRef.current = null;
+    thoughtIdRef.current = null;
+  }, [setSession]);
+
+  useEffect(() => {
+    void refreshSessionTabs();
+  }, [workspace, refreshSessionTabs]);
 
   const setWorkspaceSafe = useCallback((next: string) => {
     workspaceRef.current = next;
@@ -778,6 +809,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         if (event.type === "session") {
           setSession(event.sessionId);
           setSessionTitle(event.title);
+          void refreshSessionTabs();
           return;
         }
         if (event.type === "user") return;
@@ -1036,12 +1068,13 @@ export function App({ renderer }: { renderer: CliRenderer }) {
           }
           assistantIdRef.current = null;
           setBusySafe(false);
+          void refreshSessionTabs();
         }
       } catch {
         // A malformed event must never take the UI down.
       }
     },
-    [addNotice, refreshMcpList, setBusySafe, setModelSafe, setSession],
+    [addNotice, refreshMcpList, refreshSessionTabs, setBusySafe, setModelSafe, setSession],
   );
 
   useEffect(() => {
@@ -2736,12 +2769,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         }
         case "/clear":
         case "/new":
-          setMessages([]);
-          setSession(null);
-          setTodos([]);
-          setTokens(0);
-          setLastUsage(null);
-          assistantIdRef.current = null;
+          startNewSession();
           return;
         case "/compact":
           addNotice("Context is compacted automatically as the session grows. Nothing else to do.");
@@ -2912,6 +2940,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       showBrowser,
       showDiff,
       showPermissions,
+      startNewSession,
       todos,
       toggleBrowser,
       toolCount,
@@ -3882,6 +3911,19 @@ export function App({ renderer }: { renderer: CliRenderer }) {
     return undefined;
   })();
   const contextPct = lastUsage?.contextTokens && contextLimitNow ? Math.round((lastUsage.contextTokens / contextLimitNow) * 100) : undefined;
+  // Session tabs for the top bar: saved sessions for this workspace, with the
+  // current (possibly unsaved) session pinned first under its live title.
+  const sessionTabList = useMemo(() => {
+    const list = sessionTabs.map((s) => ({ id: s.id, title: s.title || "Session" }));
+    const active = sessionId;
+    if (!active || !list.some((t) => t.id === active)) {
+      list.unshift({ id: active ?? "__new__", title: sessionTitle || "New session" });
+    } else if (sessionTitle) {
+      const current = list.find((t) => t.id === active);
+      if (current) current.title = sessionTitle;
+    }
+    return list;
+  }, [sessionTabs, sessionId, sessionTitle]);
   // The composer stays focusable while the agent works (typing queues), so
   // leaving the browser pane always lands the keyboard back in the input.
   const inputFocused = !approval && !overlay && !browserFocused;
@@ -4018,6 +4060,14 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       <box style={{ flexDirection: "row", flexGrow: 1, flexShrink: 1, minHeight: 0 }}>
         {browserOpen && browserSize === "full" ? null : (
           <box style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, flexDirection: "column" }}>
+            <SessionTabs
+              tabs={sessionTabList}
+              activeId={sessionId}
+              onSelect={(id) => {
+                if (id !== sessionIdRef.current) void resumeSession(id);
+              }}
+              onNew={startNewSession}
+            />
             {chatColumn}
           </box>
         )}
