@@ -6,6 +6,7 @@ export class McpManager {
   private clients = new Map<string, McpClient>();
   private configs = new Map<string, McpServerConfig>();
   private errors = new Map<string, string>();
+  private lastAttemptAt = new Map<string, number>();
 
   constructor(_configPath?: string) {}
 
@@ -32,6 +33,7 @@ export class McpManager {
       this.clients.delete(name);
     }
     const client = new McpClient(name, cfg);
+    this.lastAttemptAt.set(name, Date.now());
     try {
       await client.connect(timeoutMs);
       this.clients.set(name, client);
@@ -103,6 +105,24 @@ export class McpManager {
 
   async refreshFromDisk(): Promise<ServerStatus[]> {
     return this.syncFromDisk({ connectNew: true });
+  }
+
+  /**
+   * Retry configured-but-disconnected servers (startup race, transient npx
+   * failure). Attempts are throttled to once per 30s per server so listing
+   * /mcps never hammers a dead endpoint.
+   */
+  async retryDisconnected(timeoutMs = 10_000): Promise<ServerStatus[]> {
+    const now = Date.now();
+    const jobs: Promise<unknown>[] = [];
+    for (const [name, cfg] of this.configs) {
+      if (cfg.enabled === false) continue;
+      if (this.clients.get(name)?.connected) continue;
+      if (now - (this.lastAttemptAt.get(name) ?? 0) < 30_000) continue;
+      jobs.push(this.connectOne(name, cfg, timeoutMs).catch(() => undefined));
+    }
+    if (jobs.length) await Promise.allSettled(jobs);
+    return this.listServers();
   }
 
   async addServer(name: string, c: McpServerConfig, timeoutMs = 20_000): Promise<ServerStatus> {

@@ -383,8 +383,10 @@ export function startServer(port = config.port) {
       const mcpListMatch = url.pathname === "/api/mcp";
       if (req.method === "GET" && mcpListMatch) {
         // Sync from disk first: servers added by hand (or by another agent)
-        // must show up here without a restart.
-        const servers = (await mcpManager.refreshFromDisk().catch(() => mcpManager.listServers())).map((s) => ({
+        // must show up here without a restart. Then give disconnected
+        // servers one throttled reconnect chance so "Offline" is accurate.
+        const synced = await mcpManager.refreshFromDisk().catch(() => mcpManager.listServers());
+        const servers = (await mcpManager.retryDisconnected(10_000).catch(() => synced)).map((s) => ({
           name: s.name,
           command: s.config.command ?? "",
           args: s.config.args ?? [],

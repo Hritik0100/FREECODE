@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { decidePermission, commandSegments, globToRegExp, ruleMatches, validatePermissions, type PermissionConfig } from "../src/coding/permissions";
 import { diffText, globMatch, resolveWorkspacePath, walkWorkspace } from "../src/coding/fsutils";
 import { codingToolSpecs, codingTools, decodeBingResultUrl, decodeSearchResultUrl, executeCodingTool, needsAutomationBrowser, parseBingResults, parseDuckDuckGoResults, replaceExact, toolTarget, type CodingToolContext, type CodingTodo } from "../src/coding/tools";
-import { createSession, deleteSession, forkSession, loadCustomCommands, loadSession, saveSession, stripImagesForStorage } from "../src/coding/context";
+import { createSession, deleteSession, forkSession, loadCustomCommands, loadSession, sanitizeSessionTitle, saveSession, stripImagesForStorage } from "../src/coding/context";
 import { callSignature, composeEmptyFinal, findSummaryCut, isContinuationCue, isVerificationCommand, needsVerification, runTypeDiagnostics, shouldResetStaleTodos } from "../src/coding/runtime";
 import { modelSupportsImages } from "../src/providers/groq";
 import { executeTool } from "../src/agent/tools";
@@ -215,6 +215,17 @@ describe("coding tools", () => {
     const b = callSignature("write_file", `{"path":"a.ts","content":"${"x".repeat(5000)}2"}`);
     expect(a).not.toBe(b);
     expect(callSignature("bash", "{}")).toBe(callSignature("bash", "{}"));
+  });
+
+  test("session titles redact tokens and secrets", async () => {
+    const dirty = "install mcp Bearer fgmc_10f hầmsecretvalue1234567890 https://forgegui.com/mcp";
+    const clean = sanitizeSessionTitle(dirty);
+    expect(clean).not.toContain("fgmc_");
+    expect(clean).toContain("Bearer •••");
+    expect(clean).toContain("https://forgegui.com/mcp");
+    const session = await createSession(workspace, dirty);
+    expect(session.title).not.toContain("fgmc_");
+    expect(sanitizeSessionTitle("fix the login bug in auth.ts")).toBe("fix the login bug in auth.ts");
   });
 
   test("glob and grep find code in the workspace", async () => {

@@ -947,6 +947,7 @@ export function StatusBar({
   branch,
   connected,
   mcpCount,
+  mcpConnected,
   busy,
   spinner,
   model,
@@ -962,6 +963,8 @@ export function StatusBar({
   branch?: string | null;
   connected: boolean;
   mcpCount: number;
+  /** How many of the configured MCP servers are actually connected. */
+  mcpConnected?: number;
   busy: boolean;
   spinner?: string;
   model?: string;
@@ -991,7 +994,18 @@ export function StatusBar({
       >
         <text content={path} fg={colors.dim} />
         <text content={`  ${connected ? "●" : "○"}`} fg={connected ? colors.green : colors.red} />
-        {mcpCount ? <text content={` ${mcpCount} MCP`} fg={colors.faint} /> : null}
+        {mcpCount ? (
+          <text
+            content={
+              mcpConnected === undefined
+                ? ` ${mcpCount} MCP`
+                : mcpConnected > 0
+                  ? ` ${mcpConnected} MCP`
+                  : " MCP offline"
+            }
+            fg={mcpConnected === undefined || (mcpConnected ?? 0) > 0 ? colors.faint : colors.yellow}
+          />
+        ) : null}
         {busy ? (
           <text content={`  ${spinner ?? "⠋"} working${elapsed !== undefined ? ` ${elapsed}s` : ""}`} fg={colors.yellow} />
         ) : lastTurnMs !== undefined ? (
@@ -1038,6 +1052,14 @@ export function SessionSidebar({
 }) {
   const { width } = useTerminalDimensions();
   if ((width || 0) < 120) return null;
+  // Defense in depth for sessions saved before title sanitization existed:
+  // never render bearer tokens / long secrets in the sidebar title.
+  const safeTitle = title
+    ? title
+        .replace(/\bBearer\s+\S+/gi, "Bearer •••")
+        .replace(/\b(?:fgmc|fgp|sk|pk|ghp|gho|AKIA)[-_A-Za-z0-9]{8,}\b/g, "•••")
+        .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "•••")
+    : title;
   return (
     <box
       style={{
@@ -1052,7 +1074,7 @@ export function SessionSidebar({
         paddingTop: 1,
       }}
     >
-      <text content={title?.trim() ? title : "FREECODE session"} fg={colors.text} attributes={TextAttributes.BOLD} wrapMode="word" style={{ flexShrink: 1 }} />
+      <text content={safeTitle?.trim() ? safeTitle : "FREECODE session"} fg={colors.text} attributes={TextAttributes.BOLD} wrapMode="word" style={{ flexShrink: 1 }} />
       <box style={{ height: 1 }} />
       <text content="Context" fg={colors.text} attributes={TextAttributes.BOLD} />
       <text content={contextTokens !== undefined ? `${contextTokens.toLocaleString("en-US")} tokens` : "—"} fg={colors.dim} />

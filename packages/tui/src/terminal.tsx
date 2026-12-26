@@ -4022,7 +4022,8 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         workspace={workspace}
         branch={branch}
         connected={connected}
-        mcpCount={mcpCount}
+        mcpCount={mcpServers.length || mcpCount}
+        mcpConnected={mcpServers.filter((s) => s.connected).length}
         busy={busy}
         spinner={spinner}
         model={modelLabel}

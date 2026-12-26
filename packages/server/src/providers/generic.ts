@@ -206,12 +206,16 @@ export async function* streamOpenAiCompatible(
   if (!prefs.noUsage) params.stream_options = { include_usage: true };
   // Reasoning models accept this; plain chat models answer 400 and the retry
   // below drops it, so a saved effort never breaks an ordinary model.
-  const effort = options.effort ?? backend.effort;
+  // "minimal" is OpenAI-only vocabulary — gateways reject/filter it (Numes
+  // answers 404 "no endpoints found" for the whole request), so map it down.
+  const effortRaw = options.effort ?? backend.effort;
+  const effort = effortRaw === "minimal" && backend.id !== "openai" ? "low" : effortRaw;
   if (effort && !prefs.noEffort) params.reasoning_effort = effort;
   // Stable cache key so OpenAI-compatible providers can reuse the (large,
   // mostly static) prompt prefix across steps instead of re-billing it.
-  // Gateways that reject unknown fields get one 400, then we remember.
-  if (!prefs.noCacheKey) params.prompt_cache_key = `${backend.id}:${backend.model}`.slice(0, 64);
+  // Direct OpenAI only: free gateways proxy to many backends and unknown
+  // params make them answer 404 "no endpoints found" instead of ignoring it.
+  if (backend.id === "openai" && !prefs.noCacheKey) params.prompt_cache_key = `${backend.id}:${backend.model}`.slice(0, 64);
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -326,21 +330,35 @@ export async function* streamOpenAiCompatible(
       }
     }
     errorBody = (await res.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 300);
-    if (res.status === 400 && adjust < 4 && /prompt_cache_key/i.test(errorBody)) {
-      providerParamPrefs.set(backend.id, { ...providerParamPrefs.get(backend.id), noCacheKey: true });
-      delete params.prompt_cache_key;
-      adjust++;
-      continue;
-    }
-    if (res.status === 400 && adjust < 4 && /stream_options|include_usage/i.test(errorBody)) {
-      providerParamPrefs.set(backend.id, { ...providerParamPrefs.get(backend.id), noUsage: true });
-      delete params.stream_options;
-      adjust++;
-      continue;
-    }
-    if (res.status === 400 && adjust < 4 && /reasoning_effort/i.test(errorBody)) {
-      providerParamPrefs.set(backend.id, { ...providerParamPrefs.get(backend.id), noEffort: true });
-      delete params.reasoning_effort;
+    // Optional-param rejection: strict gateways answer 400, OpenRouter-style
+    // routers answer 404 "No endpoints found that can handle the requested
+    // parameters" (they filter endpoints by supported params). Either way:
+    // drop every optional param still present, remember it, and retry once
+    // clean instead of failing the turn.
+    if (
+      (res.status === 400 || res.status === 404) &&
+      adjust < 4 &&
+      /prompt_cache_key|reasoning_effort|stream_options|include_usage|no endpoints found/i.test(errorBody)
+    ) {
+      const nextPrefs = { ...providerParamPrefs.get(backend.id) };
+      let stripped = false;
+      if ("prompt_cache_key" in params) {
+        delete params.prompt_cache_key;
+        nextPrefs.noCacheKey = true;
+        stripped = true;
+      }
+      if ("reasoning_effort" in params) {
+        delete params.reasoning_effort;
+        nextPrefs.noEffort = true;
+        stripped = true;
+      }
+      if ("stream_options" in params) {
+        delete params.stream_options;
+        nextPrefs.noUsage = true;
+        stripped = true;
+      }
+      if (!stripped) break;
+      providerParamPrefs.set(backend.id, nextPrefs);
       adjust++;
       continue;
     }
@@ -377,7 +395,7 @@ export async function* streamOpenAiCompatible(
     const note = retries ? ` (retried ${retries}x)` : "";
     const cleanBody = summarizeErrorBody(res.status, errorBody);
     const modelHint =
-      res.status === 400 && /not a valid model|invalid.*model|model.*not found|unknown model/i.test(errorBody)
+      (res.status === 400 || res.status === 404) && /not a valid model|invalid.*model|model.*not found|unknown model|no endpoints found/i.test(errorBody)
         ? ` — "${backend.model}" was rejected by ${backend.id}; pick the exact id from /models (some gateways require the full canonical slug, e.g. "deepseek/deepseek-v4.1-flash:free")`
         : "";
     throw new Error(`${backend.id} API error ${res.status}: ${cleanBody}${note}${modelHint}`);

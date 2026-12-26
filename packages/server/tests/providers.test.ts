@@ -218,6 +218,54 @@ describe("gateway 524 handling", () => {
     });
   });
 
+  test("404 no-endpoints (param filtering) strips optional params and retries clean", async () => {
+    const { streamOpenAiCompatible } = await import("../src/providers/generic");
+    let hits = 0;
+    let sawEffortOnRetry = true;
+    let sawCacheKey = false;
+    const srv = createServer((req, res) => {
+      if (req.url?.endsWith("/chat/completions")) {
+        let raw = "";
+        req.on("data", (c) => (raw += c));
+        req.on("end", () => {
+          hits++;
+          const body = JSON.parse(raw || "{}");
+          if (hits === 1) {
+            expect(body.reasoning_effort).toBe("low"); // minimal mapped down for gateways
+            expect(body.prompt_cache_key).toBeUndefined(); // never sent to generic gateways
+            res.writeHead(404, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: { code: 404, message: "No endpoints found that can handle the requested parameters.", metadata: { error_type: "not_found" } } }));
+            return;
+          }
+          sawEffortOnRetry = "reasoning_effort" in body;
+          sawCacheKey = "prompt_cache_key" in body;
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n');
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    const port = (srv.address() as { port: number }).port;
+    try {
+      let text = "";
+      for await (const ev of streamOpenAiCompatible(
+        { id: "numeslike", api: "openai" as const, baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "sk-test", model: "deepseek/deepseek-v4.1-flash:free", temperature: 0.2, maxCompletionTokens: 100, effort: "minimal" as const },
+        { messages: [{ role: "user", content: "hi" }] },
+      )) {
+        if (ev.type === "text") text += ev.text;
+      }
+      expect(text).toBe("OK");
+      expect(hits).toBe(2);
+      expect(sawEffortOnRetry).toBe(false);
+      expect(sawCacheKey).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
   test("persistent 524s fail with a sanitized message, not raw HTML", async () => {
     const { streamOpenAiCompatible, summarizeErrorBody } = await import("../src/providers/generic");
     expect(summarizeErrorBody(524, "<!DOCTYPE html><html>nope</html>")).toContain("524");

@@ -119,9 +119,18 @@ export function newSessionId(): string {
   return randomUUID().replace(/-/g, "").slice(0, 16);
 }
 
+/** Redact obvious secrets (bearer tokens, API keys) from a session title. */
+export function sanitizeSessionTitle(title: string): string {
+  return title
+    .replace(/\bBearer\s+\S+/gi, "Bearer •••")
+    .replace(/\b(?:fgmc|fgp|sk|pk|ghp|gho|AKIA)[-_A-Za-z0-9]{8,}\b/g, "•••")
+    .replace(/\b(?:token|api[_-]?key|secret|password)\s*[:=]\s*\S+/gi, (_m, k: string) => `${k} •••`)
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "•••");
+}
+
 export async function createSession(workspace: string, title: string): Promise<CodingSession> {
   const now = new Date().toISOString();
-  return { id: newSessionId(), workspace: resolve(workspace), title: title.slice(0, 80), createdAt: now, updatedAt: now, messages: [], todos: [] };
+  return { id: newSessionId(), workspace: resolve(workspace), title: sanitizeSessionTitle(title).slice(0, 80), createdAt: now, updatedAt: now, messages: [], todos: [] };
 }
 
 export async function loadSession(workspace: string, id: string): Promise<CodingSession | null> {
