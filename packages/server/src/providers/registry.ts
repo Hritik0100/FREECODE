@@ -116,6 +116,23 @@ export function allProviders(): ProviderDefinition[] {
 
 /** Reasoning levels offered by /effort and the model picker. */
 export const EFFORTS: ReasoningEffort[] = ["minimal", "low", "medium", "high", "xhigh"];
+
+/**
+ * Effort levels a provider/model actually accepts. Showing levels the backend
+ * rejects only produces 404s (e.g. Numes: reasoning_effort "minimal" ->
+ * "No endpoints found"), so the picker shows only what works for the active
+ * provider: OpenAI takes the full set, Anthropic takes low..xhigh, Groq's
+ * gpt-oss takes low/medium/high, generic OpenAI-compatible gateways take
+ * low/medium/high, and local Ollama takes none.
+ */
+export function effortsForProvider(id: string): ReasoningEffort[] {
+  const definition = providerById(id);
+  if (!definition) return ["low", "medium", "high"];
+  if (definition.id === "ollama") return [];
+  if (definition.api === "anthropic") return ["low", "medium", "high", "xhigh"];
+  if (definition.id === "openai") return [...EFFORTS];
+  return ["low", "medium", "high"];
+}
 export const DEFAULT_EFFORT: ReasoningEffort = "medium";
 export function isEffort(value: unknown): value is ReasoningEffort {
   return typeof value === "string" && (EFFORTS as string[]).includes(value);

@@ -505,7 +505,15 @@ function DiffBlock({ diff }: { diff: FileDiff }) {
   const rows = buildDiffRows(diff.lines);
   const shown = rows.slice(0, DIFF_MAX_ROWS);
   const hiddenRows = rows.length - shown.length;
-  const maxChars = Math.max(28, Math.min(92, Math.floor((width || 120) / 2) - 14));
+  // Fixed-width columns: the chat column is narrower than the terminal when
+  // the sidebar/browser pane is open, so deriving widths from the full
+  // terminal width made both columns overflow into each other. Reserve the
+  // sidebar width, give each column an explicit width, and pre-wrap text to
+  // fit inside it (no reliance on flex shrink behaviour of text nodes).
+  const totalW = width || 120;
+  const availW = Math.max(40, totalW - (totalW >= 120 ? 41 : 4));
+  const colW = Math.max(18, Math.floor(availW / 2) - 1);
+  const maxChars = Math.max(10, colW - 8);
   // Paired rows with wrapped segments: both columns share the same row height
   // (max of the two wraps), continuations get a blank gutter — OpenCode layout.
   const segCell = (line: FileDiff["lines"][number] | undefined, seg: string | null, first: boolean, side: "left" | "right") => {
@@ -516,7 +524,7 @@ function DiffBlock({ diff }: { diff: FileDiff }) {
     const signFg = line?.type === "add" ? colors.green : line?.type === "del" ? colors.red : colors.faint;
     return (
       <box key={`${side}-${first ? "a" : "b"}-${seg.slice(0, 8)}`} style={bg ? { backgroundColor: bg } : undefined}>
-        <text wrapMode="word">
+        <text wrapMode="none">
           <span fg={colors.faint}>{`${String(number).padStart(4, " ")} `}</span>
           <span fg={signFg} attributes={TextAttributes.BOLD}>{`${sign} `}</span>
           {highlightLine(seg).map((span, i) => (
@@ -534,10 +542,10 @@ function DiffBlock({ diff }: { diff: FileDiff }) {
         if (row.gap) {
           return (
             <box key={i} style={{ flexDirection: "row" }}>
-              <box style={{ flexDirection: "column", flexGrow: 1, minWidth: 0, marginRight: 1 }}>
+              <box style={{ flexDirection: "column", width: colW, flexShrink: 0, marginRight: 1 }}>
                 <text content="      ⋯" fg={colors.faint} />
               </box>
-              <box style={{ flexDirection: "column", flexGrow: 1, minWidth: 0 }}>
+              <box style={{ flexDirection: "column", width: colW, flexShrink: 0 }}>
                 <text content="      ⋯" fg={colors.faint} />
               </box>
             </box>
@@ -548,10 +556,10 @@ function DiffBlock({ diff }: { diff: FileDiff }) {
         const height = Math.max(leftSegs.length, rightSegs.length);
         return (
           <box key={i} style={{ flexDirection: "row" }}>
-            <box style={{ flexDirection: "column", flexGrow: 1, minWidth: 0, marginRight: 1 }}>
+            <box style={{ flexDirection: "column", width: colW, flexShrink: 0, marginRight: 1 }}>
               {Array.from({ length: height }, (_, k) => segCell(row.left, k < leftSegs.length ? leftSegs[k] : null, k === 0, "left"))}
             </box>
-            <box style={{ flexDirection: "column", flexGrow: 1, minWidth: 0 }}>
+            <box style={{ flexDirection: "column", width: colW, flexShrink: 0 }}>
               {Array.from({ length: height }, (_, k) => segCell(row.right, k < rightSegs.length ? rightSegs[k] : null, k === 0, "right"))}
             </box>
           </box>

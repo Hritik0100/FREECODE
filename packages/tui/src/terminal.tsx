@@ -484,6 +484,9 @@ export function App({ renderer }: { renderer: CliRenderer }) {
   const [modelCaps, setModelCaps] = useState<Record<string, string[]>>({});
   const [contextLimits, setContextLimits] = useState<Record<string, number>>({});
   const [effort, setEffortState] = useState<ReasoningEffort>(initialEffort || DEFAULT_EFFORT);
+  // Effort levels the ACTIVE provider actually accepts (server-reported).
+  // null = unknown yet (use the conservative built-in set).
+  const effortOptionsRef = useRef<ReasoningEffort[] | null>(null);
   const [workspace, setWorkspace] = useState(initialWorkspace);
   useEffect(() => {
     let live = true;
@@ -681,7 +684,21 @@ export function App({ renderer }: { renderer: CliRenderer }) {
     [addNotice, setEffortSafe, showToast],
   );
 
-  const openEffort = useCallback(() => {
+  const refreshEffortOptions = useCallback(async (): Promise<ReasoningEffort[]> => {
+    try {
+      const data = await apiGet<{ efforts?: ReasoningEffort[]; effort?: ReasoningEffort }>("/api/models");
+      if (Array.isArray(data.efforts)) {
+        effortOptionsRef.current = data.efforts;
+        if (data.effort && (EFFORTS as readonly string[]).includes(data.effort)) setEffortSafe(data.effort);
+        return data.efforts;
+      }
+    } catch {
+      // offline — fall through to last known / conservative list
+    }
+    return effortOptionsRef.current ?? EFFORTS.filter((e) => e !== "minimal") as ReasoningEffort[];
+  }, [setEffortSafe]);
+
+  const openEffort = useCallback(async () => {
     const descriptions: Record<ReasoningEffort, string> = {
       minimal: "fastest, almost no reasoning",
       low: "quick answers",
@@ -689,17 +706,23 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       high: "more reasoning for hard tasks",
       xhigh: "maximum reasoning, slowest",
     };
-    const index = Math.max(0, EFFORTS.indexOf(effortRef.current));
+    const offered = await refreshEffortOptions();
+    if (!offered.length) {
+      addNotice("this provider does not support reasoning effort levels");
+      return;
+    }
+    const current = offered.includes(effortRef.current) ? effortRef.current : offered[Math.min(1, offered.length - 1)] ?? offered[0];
+    const index = Math.max(0, offered.indexOf(current));
     openOverlay(
       {
         kind: "select",
         title: "Reasoning effort",
-        footer: "enter select · applies to the next message",
-        options: EFFORTS.map((value) => ({ name: value, description: descriptions[value], value })),
+        footer: "enter select · applies to the next message · only levels this provider accepts",
+        options: offered.map((value) => ({ name: value, description: descriptions[value], value })),
       },
       index,
     );
-  }, [openOverlay]);
+  }, [addNotice, openOverlay, refreshEffortOptions]);
 
   const openHelp = useCallback(() => {
     openOverlay({
@@ -1082,10 +1105,13 @@ export function App({ renderer }: { renderer: CliRenderer }) {
       })
       .catch(() => undefined);
 
-    void apiGet<{ models?: string[]; capabilities?: Record<string, string[]>; contextLimits?: Record<string, number>; active?: ActiveModel; effort?: ReasoningEffort }>("/api/models")
+    void apiGet<{ models?: string[]; capabilities?: Record<string, string[]>; contextLimits?: Record<string, number>; active?: ActiveModel; effort?: ReasoningEffort; efforts?: ReasoningEffort[] }>("/api/models")
       .then((data) => {
         setModels(data.models ?? []);
         setModelCaps(data.capabilities ?? {}); setContextLimits(data.contextLimits ?? {});
+        if (Array.isArray(data.efforts)) {
+          effortOptionsRef.current = data.efforts;
+          }
         if (data.effort && (EFFORTS as readonly string[]).includes(data.effort)) setEffortSafe(data.effort);
         if (!data.active) return;
         setModelInfo(data.active);
@@ -1271,6 +1297,10 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         setModelState(result.configured ? "ready" : "error");
         if (!result.configured) setModelError("provider is not connected");
         if (result.effort) setEffortSafe(result.effort);
+        if (Array.isArray((result as { efforts?: ReasoningEffort[] }).efforts)) {
+          const offered = (result as { efforts?: ReasoningEffort[] }).efforts as ReasoningEffort[];
+          effortOptionsRef.current = offered;
+        }
         setModels((previous) => [result.model, ...previous.filter((item) => item !== result.model && item !== value)]);
         // Old model failures are stale after a successful switch; keeping them
         // in the transcript made the next turn look broken too.
@@ -2264,9 +2294,16 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         case "/efforts": {
           const next = argument.toLowerCase().trim();
           if (!next) {
-            openEffort();
+            await openEffort();
           } else if ((EFFORTS as readonly string[]).includes(next)) {
-            await applyEffort(next as ReasoningEffort);
+            const offered = await refreshEffortOptions();
+            if (offered.length && !offered.includes(next as ReasoningEffort)) {
+              addNotice(`effort "${next}" is not available for this provider — available: ${offered.join(", ")}`);
+            } else if (!offered.length) {
+              addNotice("this provider does not support reasoning effort levels");
+            } else {
+              await applyEffort(next as ReasoningEffort);
+            }
           } else {
             addNotice(`unknown effort: ${next} (${EFFORTS.join(", ")})`);
           }
@@ -4073,5 +4110,15 @@ if (import.meta.main) {
   await ensureBundledSkills().catch(() => undefined);
   registerInstalledParsers();
   const renderer = await createCliRenderer();
+  // OpenTUI components each subscribe to renderer "resize" (via
+  // useTerminalDimensions); with a dozen mounted components Node's default
+  // limit of 10 prints MaxListenersExceededWarning into the transcript.
+  // Raise it — these are long-lived UI subscriptions, not a leak.
+  const anyRenderer = renderer as unknown as {
+    setMaxListeners?: (n: number) => void;
+    emitter?: { setMaxListeners?: (n: number) => void };
+  };
+  if (typeof anyRenderer.setMaxListeners === "function") anyRenderer.setMaxListeners(0);
+  else if (typeof anyRenderer.emitter?.setMaxListeners === "function") anyRenderer.emitter.setMaxListeners(0);
   createRoot(renderer).render(<App renderer={renderer} />);
 }

@@ -20,6 +20,7 @@ import {
   allProviders,
   currentEffort,
   EFFORTS,
+  effortsForProvider,
   hideModel,
   listHiddenModels,
   loadProviders,
@@ -145,14 +146,14 @@ export function startServer(port = config.port) {
           default: current.model || config.groqModel,
           active: current,
           effort,
-          efforts: EFFORTS,
+          efforts: effortsForProvider(current.provider),
         });
       }
 
       if (req.method === "POST" && url.pathname === "/api/models/select") {
         const body = await req.json() as { model?: string };
         try {
-          return json({ ok: true, ...(await selectModel(String(body.model ?? ""))), effort: await currentEffort() });
+          return json({ ok: true, ...(await selectModel(String(body.model ?? ""))), effort: await currentEffort(), efforts: effortsForProvider((await loadProviders()).active) });
         } catch (err) {
           return json({ error: (err as Error).message }, 400);
         }
