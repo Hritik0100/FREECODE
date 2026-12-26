@@ -382,10 +382,16 @@ export function startServer(port = config.port) {
 
       const mcpListMatch = url.pathname === "/api/mcp";
       if (req.method === "GET" && mcpListMatch) {
-        const servers = mcpManager.listServers().map((s) => ({
+        // Sync from disk first: servers added by hand (or by another agent)
+        // must show up here without a restart.
+        const servers = (await mcpManager.refreshFromDisk().catch(() => mcpManager.listServers())).map((s) => ({
           name: s.name,
-          command: s.config.command,
+          command: s.config.command ?? "",
           args: s.config.args ?? [],
+          url: s.url,
+          transport: s.transport,
+          enabled: s.enabled,
+          hasAuth: Boolean(s.config.headers && Object.keys(s.config.headers).some((k) => k.toLowerCase() === "authorization")),
           connected: s.connected,
           error: s.error,
           toolCount: s.tools.length,
@@ -395,15 +401,37 @@ export function startServer(port = config.port) {
       }
 
       if (req.method === "POST" && mcpListMatch) {
-        const body = await req.json() as { name?: string; command?: string; args?: string[]; env?: Record<string, string> };
-        if (!body.name || !body.command) return json({ error: "name and command required" }, 400);
+        const body = await req.json() as {
+          name?: string;
+          command?: string;
+          args?: string[];
+          env?: Record<string, string>;
+          url?: string;
+          token?: string;
+          headers?: Record<string, string>;
+        };
+        const name = (body.name ?? "").trim();
+        if (!name) return json({ error: "name required" }, 400);
+        if (!body.url && !body.command) {
+          return json({ error: "url (remote HTTP MCP) or command (local stdio MCP) required" }, 400);
+        }
         try {
-          await mcpManager.addServer(body.name, { command: body.command, args: body.args, env: body.env });
+          const status = body.url
+            ? await mcpManager.addRemoteServer(name, body.url, body.token, body.headers)
+            : await mcpManager.addServer(name, { command: body.command, args: body.args, env: body.env });
           const { refreshMcpTools } = await import("../agent/tools");
           refreshMcpTools();
-          return json({ ok: true, name: body.name });
+          return json({
+            ok: true,
+            name,
+            connected: status.connected,
+            transport: status.transport,
+            toolCount: status.tools.length,
+            tools: status.tools.map((t) => t.name),
+            configPath: mcpManager.getPath(),
+          });
         } catch (err) {
-          return json({ error: (err as Error).message }, 400);
+          return json({ error: (err as Error).message, name, configPath: mcpManager.getPath() }, 400);
         }
       }
 
@@ -420,15 +448,8 @@ export function startServer(port = config.port) {
       if (req.method === "POST" && mcpTestMatch) {
         const name = decodeURIComponent(mcpTestMatch[1]);
         const result = await mcpManager.testServer(name);
-        if (result.ok) {
-          // reconnect if not connected
-          const cfg = mcpManager.listServers().find((s) => s.name === name)?.config;
-          if (cfg && !mcpManager.listServers().find((s) => s.name === name)?.connected) {
-            try { await mcpManager.addServer(name, cfg); } catch {}
-          }
-          const { refreshMcpTools } = await import("../agent/tools");
-          refreshMcpTools();
-        }
+        const { refreshMcpTools } = await import("../agent/tools");
+        refreshMcpTools();
         return json(result);
       }
 
@@ -467,7 +488,7 @@ export function startServer(port = config.port) {
           model: currentModel,
           effort: await currentEffort(providerCfg),
           tools: codingToolSpecs().map((tool) => tool.function.name),
-          mcpServers: mcpManager.listServers().length,
+          mcpServers: (await mcpManager.syncFromDisk({ connectNew: false }).catch(() => mcpManager.listServers())).length,
           sessions: sessions.length,
         });
       }

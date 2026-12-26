@@ -1851,6 +1851,97 @@ export const codingTools: CodingToolDef[] = [
     },
   },
   {
+    name: "mcp",
+    description:
+      "Manage MCP servers inside FREECODE itself — ALWAYS use this tool to add/connect/list/test/remove MCP servers instead of editing MCP config files, curling endpoints, or installing CLIs by hand. action=add with name+url registers a remote Streamable-HTTP MCP (optional token is stored in a separate 0600 file and never printed); name+command+args registers a local stdio server. add verifies the endpoint (MCP initialize + tools/list), saves config and connects immediately — its tools appear as mcp__<name>__<tool> from the next step. action=list shows status, action=test re-verifies, action=remove deletes.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["add", "list", "test", "remove"], description: "add (default) | list | test | remove" },
+        name: { type: "string", description: "Server name, e.g. forge-mcp (required for add/test/remove)" },
+        url: { type: "string", description: "Remote MCP endpoint URL for add, e.g. https://forgegui.com/mcp" },
+        token: { type: "string", description: "Bearer token for the remote endpoint (stored in a separate 0600 file, never echoed)" },
+        headers: { type: "object", description: "Extra HTTP headers for the remote endpoint, e.g. {\"X-Api-Key\": \"…\"}" },
+        command: { type: "string", description: "Local stdio server command for add, e.g. npx" },
+        args: { type: "array", items: { type: "string" }, description: "Arguments for the local command" },
+        env: { type: "object", description: "Environment variables for the local command" },
+      },
+      required: [],
+    },
+    async execute(args, ctx) {
+      const action = (str(args.action).trim().toLowerCase() || "add");
+      const name = str(args.name).trim();
+      if (action === "list") {
+        const servers = await mcpManager.refreshFromDisk().catch(() => mcpManager.listServers());
+        if (!servers.length) {
+          return { output: `no MCP servers configured — add one with mcp {action:"add", name:"<name>", url:"<endpoint>"} or command+args for a local server. config: ${mcpManager.getPath()}` };
+        }
+        const lines = servers.map((s) => {
+          const where = s.url ?? `${s.config.command ?? "?"} ${(s.config.args ?? []).join(" ")}`.trim();
+          const auth = s.config.headers && Object.keys(s.config.headers).some((k) => k.toLowerCase() === "authorization") ? " · auth" : "";
+          return `${s.connected ? "●" : "○"} ${s.name} (${s.transport}${auth}) ${where} — ${s.connected ? `${s.tools.length} tools: ${s.tools.map((t) => t.name).join(", ").slice(0, 300)}` : s.error || "not connected"}`;
+        });
+        return { output: lines.join("\n") + `\nconfig: ${mcpManager.getPath()}` };
+      }
+      if (action === "test") {
+        if (!name) return { output: "error: name is required for action=test" };
+        const r = await mcpManager.testServer(name);
+        return {
+          output: r.ok
+            ? `${name}: connected · ${r.tools} tools${r.toolNames?.length ? ` (${r.toolNames.slice(0, 20).join(", ")})` : ""}`
+            : `error: MCP "${name}" test failed: ${r.error}`,
+        };
+      }
+      if (action === "remove") {
+        if (!name) return { output: "error: name is required for action=remove" };
+        const auth = await authorize(ctx, {
+          tool: "mcp",
+          target: `remove ${name}`,
+          description: `Remove MCP server ${name} from FREECODE`,
+        });
+        if (!auth.ok) return { output: `error: ${auth.reason}` };
+        await mcpManager.removeServer(name);
+        return { output: `removed MCP server ${name} — its tools are no longer available` };
+      }
+      if (action !== "add") return { output: `error: unknown mcp action "${action}" (use add|list|test|remove)` };
+      if (!name) return { output: "error: name is required for action=add (e.g. forge-mcp)" };
+      const url = str(args.url).trim();
+      const command = str(args.command).trim();
+      const headerInput =
+        args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)
+          ? Object.fromEntries(Object.entries(args.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]))
+          : undefined;
+      try {
+        const status = url
+          ? await mcpManager.addRemoteServer(name, url, str(args.token).trim() || undefined, headerInput)
+          : command
+            ? await mcpManager.addServer(name, {
+                command,
+                args: Array.isArray(args.args) ? args.args.map((a) => String(a)) : [],
+                env:
+                  args.env && typeof args.env === "object" && !Array.isArray(args.env)
+                    ? Object.fromEntries(Object.entries(args.env as Record<string, unknown>).map(([k, v]) => [k, String(v)]))
+                    : undefined,
+              })
+            : null;
+        if (!status) return { output: "error: action=add needs url (remote MCP endpoint) or command (local stdio server)" };
+        const toolNames = status.tools.map((t) => t.name);
+        return {
+          output: [
+            `✓ ${name} connected (${status.transport}${status.url ? ` ${status.url}` : ""})`,
+            `tools (${toolNames.length}): ${toolNames.slice(0, 30).join(", ") || "(none listed)"}`,
+            `config: ${mcpManager.getPath()}`,
+            `Its tools are now available from the next step as mcp__${name}__<tool>. Call them directly — do not re-add, curl-test, or edit the config file manually.`,
+          ].join("\n"),
+        };
+      } catch (err) {
+        return {
+          output: `error: MCP "${name}" was saved to ${mcpManager.getPath()} but failed to connect: ${(err as Error).message}. It stays listed in /mcps with this error. Fix the url/token/command, then retry ONCE with mcp {action:"test", name:"${name}"} — do not loop with bash/curl variants.`,
+        };
+      }
+    },
+  },
+  {
     name: "web_search",
     description: "Search the web for current documentation, API references, or error messages. Returns titles and URLs.",
     parameters: {
@@ -2958,6 +3049,15 @@ export async function executeCodingTool(name: string, argsStr: string, ctx: Codi
     const auth = await authorize(ctx, { tool: "mcp", target: `${server}__${tool}` });
     if (!auth.ok) return { output: `error: ${auth.reason}` };
     try {
+      if (!mcpManager.getServer(server)?.connected) {
+        const recovered = await mcpManager.ensureConnected(server).catch(() => false);
+        if (!recovered) {
+          const status = mcpManager.getServer(server);
+          return {
+            output: `tool error: MCP server "${server}" is not connected${status?.error ? ` (${status.error})` : ""}. Run mcp {action:"test", name:"${server}"} or re-add it with mcp {action:"add", ...}.`,
+          };
+        }
+      }
       const res = (await mcpManager.callTool(server, tool, args)) as {
         content?: { type?: string; text?: string }[];
         isError?: boolean;
@@ -2983,6 +3083,12 @@ export function toolTarget(name: string, argsStr: string, workspace: string): st
     if (name === "bash") return describeRequest({ tool: name, target: str(args.command), description: str(args.description) });
     if (name === "todo_write") return "update plan";
     if (name === "security_tools") return str(args.category) || "pentest tool inventory";
+    if (name === "mcp") {
+      const action = str(args.action) || "add";
+      const target = str(args.name);
+      const where = str(args.url) || str(args.command);
+      return [action, target, where].filter(Boolean).join(" ");
+    }
     if (name === "glob") return str(args.pattern);
     if (name === "grep") return str(args.pattern);
     if (name === "browser") return [str(args.action), str(args.selector) || str(args.url)].filter(Boolean).join(" ");

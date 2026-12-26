@@ -438,20 +438,30 @@ export function App({ renderer }: { renderer: CliRenderer }) {
     [customCommands],
   );
   // Sidebar MCP list is live from mount (not only after opening /mcps once).
-  useEffect(() => {
-    let live = true;
-    void apiGet<{ servers: McpServerInfo[] }>("/api/mcp")
-      .then((d) => {
-        if (live) {
-          mcpCacheRef.current = d.servers;
-          setMcpServers(d.servers);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
+  const [mcpCount, setMcpCount] = useState(0);
+
+  /** Re-read MCP servers + tool count from the server (sidebar, /mcps, status). */
+  const refreshMcpList = useCallback(async () => {
+    try {
+      const d = await apiGet<{ servers: McpServerInfo[] }>("/api/mcp");
+      mcpCacheRef.current = d.servers;
+      setMcpServers(d.servers);
+      setMcpCount(d.servers.length);
+    } catch {
+      // server offline — keep the last known list
+    }
+    try {
+      const s = await apiGet<CodingState>(`/api/coding/state?workspace=${encodeURIComponent(workspaceRef.current)}`);
+      setToolCount(s.tools?.length ?? 0);
+      setMcpCount(s.mcpServers ?? 0);
+    } catch {
+      // ignore — next refresh retries
+    }
   }, []);
+
+  useEffect(() => {
+    void refreshMcpList();
+  }, [refreshMcpList]);
   const initialEffort = (process.env.FREECODE_EFFORT || process.env.TUISEARCH_EFFORT) as ReasoningEffort;
   const effortRef = useRef<ReasoningEffort>(initialEffort || DEFAULT_EFFORT);
 
@@ -493,7 +503,6 @@ export function App({ renderer }: { renderer: CliRenderer }) {
   const [todos, setTodos] = useState<Todo[]>([]);
   const [tokens, setTokens] = useState(0);
   const [lastUsage, setLastUsage] = useState<{ prompt: number; completion: number; elapsedMs?: number; contextTokens?: number } | null>(null);
-  const [mcpCount, setMcpCount] = useState(0);
   const [toolCount, setToolCount] = useState(0);
   const [inputValue, setInputValue] = useState("");
   const [inputKey, setInputKey] = useState(0);
@@ -914,6 +923,11 @@ export function App({ renderer }: { renderer: CliRenderer }) {
           addNotice(`auto-continue ${event.round}: ${event.remaining} todo(s) still open`);
           return;
         }
+        if (event.type === "mcp_changed") {
+          void refreshMcpList();
+          addNotice("MCP servers updated — tools refreshed");
+          return;
+        }
         if (event.type === "retry") {
           setModelState("pending");
           setModelError(null);
@@ -1004,7 +1018,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         // A malformed event must never take the UI down.
       }
     },
-    [addNotice, setBusySafe, setModelSafe, setSession],
+    [addNotice, refreshMcpList, setBusySafe, setModelSafe, setSession],
   );
 
   useEffect(() => {
@@ -1819,9 +1833,10 @@ export function App({ renderer }: { renderer: CliRenderer }) {
             "(none installed)",
             "",
             "# Commands",
-            "/mcp add <name> <command> [args...]",
-            "/mcp test <name>",
-            "/mcp rm <name>",
+            "/mcp add <name> <url> [token]   add a remote MCP (e.g. https://forgegui.com/mcp)",
+            "/mcp add <name> <command> [args...]   add a local stdio MCP",
+            "/mcp test <name>   verify + connect",
+            "/mcp rm <name>     remove",
             "/skill install <name>   install a bundled playbook",
             "",
             `config: ${data.configPath}`,
@@ -2129,16 +2144,37 @@ export function App({ renderer }: { renderer: CliRenderer }) {
         await openMcps();
         return;
       }
+      const USAGE =
+        "usage: /mcp add <name> <url> [token] (remote) · /mcp add <name> --url <url> --token <token> · /mcp add <name> <command> [args...] (local)";
       try {
         if (sub === "add") {
           if (!name || !rest.length) {
-            addNotice("usage: /mcp add <name> <command> [args...]");
+            addNotice(USAGE);
             return;
           }
-          const [command, ...args] = rest;
-          await apiPost("/api/mcp", { name, command, args });
-          addNotice(`MCP server added: ${name}`);
-          setMcpCount((count) => count + 1);
+          const flagValue = (flag: string): string | undefined => {
+            const eq = rest.find((t) => t.startsWith(`${flag}=`));
+            if (eq) return eq.slice(flag.length + 1);
+            const i = rest.indexOf(flag);
+            return i >= 0 && rest[i + 1] ? rest[i + 1] : undefined;
+          };
+          const url = flagValue("--url") ?? rest.find((t) => /^https?:\/\//i.test(t));
+          const token = flagValue("--token");
+          setLoading(`Adding MCP ${name}`);
+          try {
+            if (url) {
+              const bareToken = token ?? (rest[0] === url && rest[1] && !rest[1].startsWith("--") ? rest[1] : undefined);
+              const result = await apiPost<{ tools?: string[] }>("/api/mcp", { name, url, token: bareToken });
+              addNotice(`MCP ${name} connected · ${result.tools?.length ?? 0} tools`);
+            } else {
+              const [command, ...args] = rest;
+              const result = await apiPost<{ tools?: string[] }>("/api/mcp", { name, command, args });
+              addNotice(`MCP ${name} connected · ${result.tools?.length ?? 0} tools`);
+            }
+          } finally {
+            setLoading(null);
+            await refreshMcpList();
+          }
           return;
         }
         if (sub === "test") {
@@ -2146,8 +2182,14 @@ export function App({ renderer }: { renderer: CliRenderer }) {
             addNotice("usage: /mcp test <name>");
             return;
           }
-          const result = await apiPost<{ ok: boolean; error?: string }>(`/api/mcp/${encodeURIComponent(name)}/test`, {});
-          addNotice(result.ok ? `MCP ${name}: ok` : `MCP ${name}: ${result.error || "failed"}`);
+          setLoading(`Testing MCP ${name}`);
+          try {
+            const result = await apiPost<{ ok: boolean; error?: string; tools?: number }>(`/api/mcp/${encodeURIComponent(name)}/test`, {});
+            addNotice(result.ok ? `MCP ${name}: connected · ${result.tools ?? 0} tools` : `MCP ${name}: ${result.error || "failed"}`);
+          } finally {
+            setLoading(null);
+            await refreshMcpList();
+          }
           return;
         }
         if (sub === "rm" || sub === "remove") {
@@ -2155,17 +2197,19 @@ export function App({ renderer }: { renderer: CliRenderer }) {
             addNotice("usage: /mcp rm <name>");
             return;
           }
-          await fetch(`${apiBase()}/api/mcp/${encodeURIComponent(name)}`, { method: "DELETE" });
+          const res = await fetch(`${apiBase()}/api/mcp/${encodeURIComponent(name)}`, { method: "DELETE" });
+          if (!res.ok) throw new Error(`DELETE failed (${res.status})`);
           addNotice(`MCP server removed: ${name}`);
-          setMcpCount((count) => Math.max(0, count - 1));
+          await refreshMcpList();
           return;
         }
-        addNotice(`unknown /mcp subcommand: ${sub}`);
+        addNotice(`unknown /mcp subcommand: ${sub} — ${USAGE}`);
       } catch (error) {
         addNotice(`mcp failed: ${(error as Error).message}`);
+        await refreshMcpList();
       }
     },
-    [addNotice, openMcps],
+    [addNotice, openMcps, refreshMcpList],
   );
 
   const showBrowser = useCallback(
@@ -3087,7 +3131,8 @@ export function App({ renderer }: { renderer: CliRenderer }) {
             title: `MCP · ${server.name}`,
             lines: [
               `status: ${server.connected ? "connected" : server.error || "not connected"}`,
-              `command: ${server.command} ${server.args.join(" ")}`.trim(),
+              `transport: ${server.transport ?? (server.url ? "http" : "stdio")}${server.hasAuth ? " · auth via token file" : ""}`,
+              ...(server.url ? [`url: ${server.url}`] : [`command: ${server.command} ${server.args.join(" ")}`.trim()]),
               `tools: ${server.toolCount}`,
               "",
               "# Tools",
@@ -3096,7 +3141,8 @@ export function App({ renderer }: { renderer: CliRenderer }) {
               "# Commands",
               `/mcp test ${server.name}`,
               `/mcp rm ${server.name}`,
-              "/mcp add <name> <command> [args...]",
+              "/mcp add <name> <url> [token]   remote MCP",
+              "/mcp add <name> <command> [args...]   local MCP",
             ],
           });
           return;

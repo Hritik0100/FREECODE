@@ -120,6 +120,27 @@ plus the web tools `browser_agent` (one-call browser sub-agent) and `spawn_agent
 backgrounds, logos, anime/3D art, video frames; batch via `prompts[]`), and
 `jobs` (list/log/kill commands started with `bash {background:true}`).
 
+### MCP servers (remote + local, one-call add)
+
+Add any MCP server — remote Streamable-HTTP endpoints and local stdio processes —
+and it connects immediately, appears in `/mcps` and the sidebar, and its tools are
+usable from the next step with no restart:
+
+```text
+/mcp add forge-mcp https://forgegui.com/mcp <token>     remote (token stored in ~/.config/freecode/coding/.forge-mcp-token, 0600)
+/mcp add forge-mcp --url https://forgegui.com/mcp --token <token>
+/mcp add fs npx -y @modelcontextprotocol/server-filesystem /path   local stdio
+/mcp test forge-mcp     re-verify + reconnect
+/mcp rm forge-mcp       remove
+```
+
+Or just ask the agent ("forge-mcp add kar do") — it calls the built-in `mcp` tool
+once (`{action:"add", name, url, token}` or `command`+`args`), which verifies the
+endpoint (MCP initialize + tools/list), saves config to
+`~/.config/freecode/coding/mcp.json`, connects, and reports the tool list. Hand-edited
+configs are picked up automatically on the next `/mcps` open. CLI works too:
+`freecode mcp add <name> --url <endpoint> [--token <token>]`.
+
 ## Token-lean mode & image generation
 
 Every model step re-sends the system prompt, tool specs and history, so FREECODE keeps

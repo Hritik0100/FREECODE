@@ -14,6 +14,7 @@ export type CodingEvent =
   | { type: "todo"; todos: Todo[] }
   | { type: "compact" }
   | { type: "auto_continue"; remaining: number; round: number }
+  | { type: "mcp_changed" }
   | { type: "retry"; attempt: number; delayMs: number; message: string }
   | { type: "verify_nudge" }
   | { type: "doom_loop"; tool: string; count: number; stopped: boolean }
@@ -81,6 +82,10 @@ export type McpServerInfo = {
   name: string;
   command: string;
   args: string[];
+  url?: string | null;
+  transport?: string;
+  enabled?: boolean;
+  hasAuth?: boolean;
   connected: boolean;
   error?: string;
   toolCount: number;

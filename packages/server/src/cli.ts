@@ -126,24 +126,40 @@ export async function main(argv: string[]): Promise<number> {
   if (command === "mcp") {
     const sub = args[0];
     if (sub === "list" || !sub) {
-      await mcpManager.connectAll();
-      const servers = mcpManager.listServers();
-      if (servers.length === 0) console.log("no MCP servers configured. add with: freecode mcp add <name> <command> [args...]");
-      else for (const s of servers) console.log(`${s.connected ? "●" : "○"} ${s.name}  ${s.config.command} ${(s.config.args ?? []).join(" ")}  (${s.tools.length} tools)${s.error ? "  error: " + s.error : ""}`);
+      const servers = await mcpManager.refreshFromDisk();
+      if (servers.length === 0) console.log("no MCP servers configured. add with: freecode mcp add <name> --url <endpoint> [--token <token>]  or  freecode mcp add <name> <command> [args...]");
+      else for (const s of servers) console.log(`${s.connected ? "●" : "○"} ${s.name}  ${s.url ?? `${s.config.command ?? ""} ${(s.config.args ?? []).join(" ")}`.trim()}  (${s.tools.length} tools)${s.error ? "  error: " + s.error : ""}`);
       console.log(`config: ${mcpManager.getPath()}`);
       return 0;
     }
     if (sub === "add") {
       const name = args[1];
-      const cmd = args[2];
-      const rest = args.slice(3);
-      if (!name || !cmd) {
-        console.error("usage: freecode mcp add <name> <command> [args...]");
+      const rest = args.slice(2);
+      const flagValue = (flag: string): string | undefined => {
+        const eq = rest.find((a) => a.startsWith(`${flag}=`));
+        if (eq) return eq.slice(flag.length + 1);
+        const i = rest.indexOf(flag);
+        return i >= 0 && rest[i + 1] ? rest[i + 1] : undefined;
+      };
+      const url = flagValue("--url") ?? rest.find((a) => /^https?:\/\//i.test(a));
+      const token = flagValue("--token");
+      if (!name) {
+        console.error("usage: freecode mcp add <name> --url <endpoint> [--token <token>]\n       freecode mcp add <name> <command> [args...]");
         return 1;
       }
       try {
-        await mcpManager.addServer(name, { command: cmd, args: rest });
-        console.log(`added MCP server: ${name}`);
+        if (url) {
+          const status = await mcpManager.addRemoteServer(name, url, token);
+          console.log(`added MCP server: ${name} (${status.transport}) · ${status.tools.length} tools`);
+        } else {
+          const cmd = rest[0];
+          if (!cmd) {
+            console.error("usage: freecode mcp add <name> --url <endpoint> [--token <token>]\n       freecode mcp add <name> <command> [args...]");
+            return 1;
+          }
+          await mcpManager.addServer(name, { command: cmd, args: rest.slice(1) });
+          console.log(`added MCP server: ${name}`);
+        }
       } catch (err) {
         console.error(`failed: ${(err as Error).message}`);
         return 1;
